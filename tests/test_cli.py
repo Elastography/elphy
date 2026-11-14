@@ -103,3 +103,59 @@ def test_nli2nifti_requires_prefix(tmp_path):
     result = runner.invoke(main, ["nli2nifti", str(mat_path)])
     assert result.exit_code != 0
     assert "--prefix" in result.output
+
+
+def test_mbmre2nifti_bids_names_with_like(tmp_path):
+    nib = pytest.importorskip("nibabel")
+    import numpy as np
+
+    mat_path = tmp_path / "mbmre_for_inversion.mat"
+    _write_mbmre_mat(mat_path)
+    # the reference image has the shape of the exported arrays: (nx, ny, nz) after the axis swap
+    like = tmp_path / "t2bet.nii.gz"
+    aff = np.diag([2.0, 2.0, 2.0, 1.0])
+    aff[:3, 3] = (1.0, 2.0, 3.0)
+    nib.save(nib.Nifti1Image(np.zeros((5, 6, 4), np.float32), aff), like)
+    out_dir = tmp_path / "bids_out"
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "mbmre2nifti",
+            str(mat_path),
+            "--prefix",
+            "sub-TEST_ses-A",
+            "-o",
+            str(out_dir),
+            "--bids",
+            "--like",
+            str(like),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    written = sorted(p.name for p in out_dir.iterdir())
+    assert "sub-TEST_ses-A_space-MRE_desc-ux_part-real_mremap.nii.gz" in written
+    assert "sub-TEST_ses-A_space-MRE_desc-mask_mremap.nii.gz" in written
+    img = nib.load(out_dir / "sub-TEST_ses-A_space-MRE_desc-magnitude_mremap.nii.gz")
+    assert np.allclose(img.affine, aff)
+
+
+def test_nli2nifti_bids_names(tmp_path):
+    pytest.importorskip("nibabel")
+
+    mat_path = tmp_path / "ReconProps.mat"
+    _write_nli_reconprops_mat(mat_path)
+    out_dir = tmp_path / "bids_out"
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["nli2nifti", str(mat_path), "--prefix", "sub-TEST_ses-A", "-o", str(out_dir), "--bids"],
+    )
+    assert result.exit_code == 0, result.output
+    written = sorted(p.name for p in out_dir.iterdir())
+    assert "sub-TEST_ses-A_space-MRE_desc-mu_mremap.nii.gz" in written
+    assert "sub-TEST_ses-A_space-MRE_desc-Gp_mremap.nii.gz" in written
+    assert "sub-TEST_ses-A_space-MRE_desc-magnitude_T2w.nii.gz" in written
+    assert "sub-TEST_ses-A_space-MRE_mremap.json" in written

@@ -1,5 +1,8 @@
 """Tests for elphy.export (solver-agnostic inversion handoff)."""
 
+import json
+import os
+
 import numpy as np
 import pytest
 
@@ -124,3 +127,98 @@ def test_export_wavefield_dispatch(tmp_path):
     assert (tmp_path / "b.mat").exists()
     with pytest.raises(ValueError, match="cannot infer"):
         elphy.export_wavefield(tmp_path / "c.foo", p)
+
+
+def test_shear_stiffness_formula():
+    from elphy.export import shear_stiffness
+
+    g = np.array([3300 + 1188j, 1000 + 0j, 0 + 0j])
+    mu = shear_stiffness(g)
+    mag = np.abs(g[0])
+    assert np.isclose(mu[0], 2 * mag**2 / (g[0].real + mag))
+    assert np.isclose(mu[1], 1000.0)  # an elastic material: mu equals G'
+    assert np.isnan(mu[2])
+
+
+def test_nifti_export_bids_names_and_like(tmp_path):
+    nib = pytest.importorskip("nibabel")
+    from elphy.export import build_inversion_payload, export_inversion_nifti
+
+    rng = np.random.default_rng(0)
+    field = rng.standard_normal((4, 5, 6, 3)) + 1j * rng.standard_normal((4, 5, 6, 3))
+    payload = build_inversion_payload(
+        field,
+        voxel_size=(1.6, 1.6, 1.6),
+        frequencies=50.0,
+        mask=np.ones((4, 5, 6), bool),
+        magnitude=np.ones((4, 5, 6)),
+        name="x",
+    )
+    aff = np.array([[0, -1.6, 0, 10.0], [1.6, 0, 0, -20.0], [0, 0, 1.6, 5.0], [0, 0, 0, 1]])
+    like = tmp_path / "t2bet.nii.gz"
+    nib.save(nib.Nifti1Image(np.zeros((4, 5, 6), np.float32), aff), like)
+
+    out = tmp_path / "out"
+    written = export_inversion_nifti(
+        out, payload, prefix="sub-T_ses-A", naming="bids", like=like, space="MRE"
+    )
+    names = sorted(os.path.basename(p) for p in written)
+    assert names == sorted(
+        [
+            "sub-T_ses-A_space-MRE_desc-magnitude_mremap.nii.gz",
+            "sub-T_ses-A_space-MRE_desc-mask_mremap.nii.gz",
+        ]
+        + [
+            f"sub-T_ses-A_space-MRE_desc-u{c}_part-{p}_mremap.nii.gz"
+            for c in "xyz"
+            for p in ("real", "imag")
+        ]
+    )
+    img = nib.load(out / "sub-T_ses-A_space-MRE_desc-ux_part-real_mremap.nii.gz")
+    assert np.allclose(img.affine, aff)
+    assert np.allclose(img.get_fdata(), field[..., 0].real.astype(np.float32))
+
+    with pytest.raises(ValueError, match="shape"):
+        bad = tmp_path / "bad.nii.gz"
+        nib.save(nib.Nifti1Image(np.zeros((2, 2, 2), np.float32), aff), bad)
+        export_inversion_nifti(out, payload, prefix="y", naming="bids", like=bad)
+    with pytest.raises(ValueError, match="naming"):
+        export_inversion_nifti(out, payload, prefix="y", naming="other")
+
+
+def test_nli_export_bids_names(tmp_path):
+    nib = pytest.importorskip("nibabel")
+    from elphy.export import MaterialPropertyMap, export_nli_nifti, shear_stiffness
+
+    rng = np.random.default_rng(1)
+    shape = (3, 4, 5)
+    g = rng.uniform(1000, 4000, shape) + 1j * rng.uniform(100, 1500, shape)
+    payload = MaterialPropertyMap(
+        shear_modulus_pa=g,
+        bulk_modulus_pa=g * 10,
+        density_kg_m3=np.full(shape, 1000 + 0j),
+        damping_ratio=g.imag / (2 * g.real),
+        rayleigh_composition=np.zeros(shape),
+        voxel_size_mm=np.array([2.0, 2.0, 2.0]),
+        magnitude=np.ones((6, 6, 6)),
+        magnitude_voxel_size_mm=np.array([1.0, 1.0, 1.0]),
+        name="nli",
+        metadata={"solver": "test"},
+    )
+    out = tmp_path / "out"
+    written = export_nli_nifti(out, payload, prefix="sub-T_ses-A", naming="bids")
+    names = sorted(os.path.basename(p) for p in written)
+    assert names == sorted(
+        [
+            f"sub-T_ses-A_space-MRE_desc-{d}_mremap.nii.gz"
+            for d in ("Gp", "Gpp", "Kp", "Kpp", "rhop", "rhopp", "DR", "RC", "mu")
+        ]
+        + ["sub-T_ses-A_space-MRE_desc-magnitude_T2w.nii.gz", "sub-T_ses-A_space-MRE_mremap.json"]
+    )
+    mu = nib.load(out / "sub-T_ses-A_space-MRE_desc-mu_mremap.nii.gz").get_fdata()
+    assert np.allclose(mu, shear_stiffness(g).astype(np.float32))
+    meta = json.loads((out / "sub-T_ses-A_space-MRE_mremap.json").read_text())
+    assert meta["solver"] == "test" and meta["Units"]["mu"] == "Pa"
+    # the structural image is on its own grid: its own voxel size
+    mag = nib.load(out / "sub-T_ses-A_space-MRE_desc-magnitude_T2w.nii.gz")
+    assert np.allclose(np.diag(mag.affine)[:3], [1.0, 1.0, 1.0])

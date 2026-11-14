@@ -317,13 +317,102 @@ def _affine(spacing):
     return aff
 
 
-def export_inversion_nifti(directory, payload, frequency_index=None, prefix=None):
+# BIDS-style names (the convention read by stratumpath and the Dartmouth chain's BIDS
+# derivative): one custom space ``space-<SPACE>``, a ``desc-`` entity per map and the suffix
+# ``mremap`` (``T2w`` for the structural image).
+NAMING_CHOICES = ("legacy", "bids")
+BIDS_INVERSION_DESC = {"mask": "mask", "magnitude": "magnitude"}
+BIDS_NLI_DESC = {
+    "realshear": "Gp",  # storage modulus G' (Pa)
+    "imagshear": "Gpp",  # loss modulus G'' (Pa)
+    "realbulk": "Kp",
+    "imagbulk": "Kpp",
+    "realdens": "rhop",
+    "imagdens": "rhopp",
+    "dampingratio": "DR",
+    "rc": "RC",
+}
+
+
+def shear_stiffness(shear_modulus_pa):
+    """Shear stiffness ``mu = 2 |G|^2 / (G' + |G|)`` of a complex shear modulus
+    ``G = G' + i G''``.
+
+    The stiffness of the elastic material with the same shear wave speed as the
+    viscoelastic one; the ``mu`` map of the Dartmouth NLI chain. Elementwise; NaN
+    where ``G' + |G|`` is zero.
+    """
+    g = np.asarray(shear_modulus_pa, dtype=np.complex128)
+    mag = np.abs(g)
+    denom = g.real + mag
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(denom != 0, 2.0 * mag**2 / denom, np.nan)
+
+
+def _bids_name(prefix, desc, space="MRE", suffix="mremap", part=None):
+    parts = [prefix, f"space-{space}", f"desc-{desc}"]
+    if part is not None:
+        parts.append(f"part-{part}")
+    return "_".join(parts) + f"_{suffix}.nii.gz"
+
+
+def _reference_geometry(like):
+    """Affine, header and spatial shape of the NIfTI image ``like`` (the grid of the maps)."""
+    import nibabel as nib
+
+    img = nib.load(str(like))
+    return np.asarray(img.affine), img.header.copy(), tuple(int(n) for n in img.shape[:3])
+
+
+def _save_nifti(path, arr, dtype, affine, header=None):
+    import nibabel as nib
+
+    data = np.asarray(arr, dtype=dtype)
+    if header is not None:
+        hdr = header.copy()
+        hdr.set_data_dtype(dtype)
+        img = nib.Nifti1Image(data, affine, hdr)
+    else:
+        img = nib.Nifti1Image(data, affine)
+    nib.save(img, path)
+
+
+def _geometry(like, shape, voxel_size_mm, what):
+    """The affine and header for arrays of ``shape``: those of ``like`` when given (its shape
+    must agree), else a diagonal affine of the voxel size and no header."""
+    if like is None:
+        return _affine(voxel_size_mm), None
+    affine, header, ref_shape = _reference_geometry(like)
+    if tuple(shape) != ref_shape:
+        raise ValueError(
+            f"{what} has shape {tuple(shape)} but the reference image {like} has shape {ref_shape}"
+        )
+    return affine, header
+
+
+def export_inversion_nifti(
+    directory, payload, frequency_index=None, prefix=None, naming="legacy", like=None, space="MRE"
+):
     """Write per-component NIfTI volumes for one frequency.
 
     Splits the complex wavefield into real and imaginary parts for each of
     the three directions and writes six ``.nii.gz`` volumes (plus the mask
-    and magnitude if present), with the voxel spacing in each affine.
-    Requires :mod:`nibabel`.
+    and magnitude if present). Requires :mod:`nibabel`.
+
+    Parameters
+    ----------
+    naming : {"legacy", "bids"}
+        ``"legacy"`` writes ``<prefix>_ux_real.nii.gz``, ``<prefix>_mask.nii.gz``,
+        ``<prefix>_magnitude.nii.gz``; ``"bids"`` writes
+        ``<prefix>_space-<space>_desc-ux_part-real_mremap.nii.gz``,
+        ``..._desc-mask_mremap.nii.gz`` and ``..._desc-magnitude_mremap.nii.gz``.
+    like : str or path-like, optional
+        A NIfTI image on the same grid (for example the ``t2bet.nii`` the
+        chain registers): its affine and header are written into every
+        volume. Without it the affine is diagonal with the voxel size and
+        the origin at zero.
+    space : str
+        The ``space-`` label of the BIDS names. Default ``"MRE"``.
 
     Returns
     -------
@@ -332,26 +421,36 @@ def export_inversion_nifti(directory, payload, frequency_index=None, prefix=None
     """
     import os
 
-    import nibabel as nib
-
+    if naming not in NAMING_CHOICES:
+        raise ValueError(f"naming must be one of {NAMING_CHOICES}, got {naming!r}")
     wf, freq = _select_frequency(payload, frequency_index)
     pre = prefix or payload.name
-    aff = _affine(payload.voxel_size_mm)
+    aff, hdr = _geometry(like, wf.shape[:3], payload.voxel_size_mm, "the wavefield")
     os.makedirs(directory, exist_ok=True)
     written = []
     comp = ("x", "y", "z")
+
+    def name(key, part=None):
+        if naming == "bids":
+            return _bids_name(pre, key, space=space, part=part)
+        return f"{pre}_{key}_{part}.nii.gz" if part else f"{pre}_{key}.nii.gz"
+
     for i, c in enumerate(comp):
         for part, arr in (("real", wf[:, :, :, i].real), ("imag", wf[:, :, :, i].imag)):
-            p = os.path.join(directory, f"{pre}_u{c}_{part}.nii.gz")
-            nib.save(nib.Nifti1Image(np.asarray(arr, dtype=np.float32), aff), p)
+            p = os.path.join(directory, name(f"u{c}", part))
+            _save_nifti(p, arr, np.float32, aff, hdr)
             written.append(p)
     if payload.mask is not None:
-        p = os.path.join(directory, f"{pre}_mask.nii.gz")
-        nib.save(nib.Nifti1Image(payload.mask.astype(np.uint8), aff), p)
+        p = os.path.join(
+            directory, name(BIDS_INVERSION_DESC["mask"] if naming == "bids" else "mask")
+        )
+        _save_nifti(p, payload.mask, np.uint8, aff, hdr)
         written.append(p)
     if payload.magnitude is not None:
-        p = os.path.join(directory, f"{pre}_magnitude.nii.gz")
-        nib.save(nib.Nifti1Image(np.asarray(payload.magnitude, dtype=np.float32), aff), p)
+        p = os.path.join(
+            directory, name(BIDS_INVERSION_DESC["magnitude"] if naming == "bids" else "magnitude")
+        )
+        _save_nifti(p, payload.magnitude, np.float32, aff, hdr)
         written.append(p)
     return written
 
@@ -407,7 +506,7 @@ class MaterialPropertyMap:
     metadata: dict = _dc_field(default_factory=dict)
 
 
-def export_nli_nifti(directory, payload, prefix=None):
+def export_nli_nifti(directory, payload, prefix=None, naming="legacy", like=None, space="MRE"):
     """Write per-map NIfTI volumes and a metadata sidecar for an NLI
     material-property reconstruction.
 
@@ -425,6 +524,23 @@ def export_nli_nifti(directory, payload, prefix=None):
     payload : MaterialPropertyMap
     prefix : str, optional
         Filename prefix. Default ``payload.name``.
+    naming : {"legacy", "bids"}
+        ``"legacy"`` writes ``<prefix>_realshear.nii.gz`` and so on, with the
+        sidecar ``<prefix>.json``. ``"bids"`` writes
+        ``<prefix>_space-<space>_desc-<map>_mremap.nii.gz`` with the
+        descriptions ``Gp``, ``Gpp`` (storage and loss modulus), ``Kp``,
+        ``Kpp`` (bulk modulus), ``rhop``, ``rhopp`` (density), ``DR``, ``RC``,
+        adds the shear stiffness ``desc-mu`` (:func:`shear_stiffness`), names
+        the structural image ``..._desc-magnitude_T2w.nii.gz`` and writes the
+        sidecar ``<prefix>_space-<space>_mremap.json`` (BIDS inheritance:
+        one sidecar for every map).
+    like : str or path-like, optional
+        A NIfTI image on the grid of the maps whose affine and header are
+        written into them (the registration input of the chain). The
+        structural image takes it too when it has the same shape, else its
+        own voxel size.
+    space : str
+        The ``space-`` label of the BIDS names. Default ``"MRE"``.
 
     Returns
     -------
@@ -434,14 +550,15 @@ def export_nli_nifti(directory, payload, prefix=None):
     import json
     import os
 
-    import nibabel as nib
-
+    if naming not in NAMING_CHOICES:
+        raise ValueError(f"naming must be one of {NAMING_CHOICES}, got {naming!r}")
     pre = prefix or payload.name
     os.makedirs(directory, exist_ok=True)
     written = []
 
-    aff = _affine(payload.voxel_size_mm)
-    maps = (
+    shape = np.asarray(payload.shear_modulus_pa).shape
+    aff, hdr = _geometry(like, shape, payload.voxel_size_mm, "the property maps")
+    maps = [
         ("realshear", payload.shear_modulus_pa.real),
         ("imagshear", payload.shear_modulus_pa.imag),
         ("realbulk", payload.bulk_modulus_pa.real),
@@ -450,28 +567,59 @@ def export_nli_nifti(directory, payload, prefix=None):
         ("imagdens", payload.density_kg_m3.imag),
         ("dampingratio", payload.damping_ratio),
         ("rc", payload.rayleigh_composition),
-    )
-    for suffix, arr in maps:
-        p = os.path.join(directory, f"{pre}_{suffix}.nii.gz")
-        nib.save(nib.Nifti1Image(np.asarray(arr, dtype=np.float32), aff), p)
+    ]
+    if naming == "bids":
+        maps.append(("mu", shear_stiffness(payload.shear_modulus_pa)))
+    for key, arr in maps:
+        if naming == "bids":
+            p = os.path.join(directory, _bids_name(pre, BIDS_NLI_DESC.get(key, key), space=space))
+        else:
+            p = os.path.join(directory, f"{pre}_{key}.nii.gz")
+        _save_nifti(p, arr, np.float32, aff, hdr)
         written.append(p)
 
     if payload.magnitude is not None:
+        mag = np.asarray(payload.magnitude)
         mag_spacing = (
             payload.magnitude_voxel_size_mm
             if payload.magnitude_voxel_size_mm is not None
             else payload.voxel_size_mm
         )
-        p = os.path.join(directory, f"{pre}_magnitude.nii.gz")
-        nib.save(
-            nib.Nifti1Image(np.asarray(payload.magnitude, dtype=np.float32), _affine(mag_spacing)),
-            p,
-        )
+        if like is not None and tuple(mag.shape) == tuple(shape):
+            mag_aff, mag_hdr = aff, hdr
+        else:
+            mag_aff, mag_hdr = _affine(mag_spacing), None
+        if naming == "bids":
+            p = os.path.join(directory, _bids_name(pre, "magnitude", space=space, suffix="T2w"))
+        else:
+            p = os.path.join(directory, f"{pre}_magnitude.nii.gz")
+        _save_nifti(p, mag, np.float32, mag_aff, mag_hdr)
         written.append(p)
 
-    meta_path = os.path.join(directory, f"{pre}.json")
+    meta = dict(_jsonable(payload.metadata))
+    if naming == "bids":
+        meta.setdefault(
+            "Units",
+            {
+                "Gp": "Pa",
+                "Gpp": "Pa",
+                "Kp": "Pa",
+                "Kpp": "Pa",
+                "mu": "Pa",
+                "rhop": "kg/m^3",
+                "rhopp": "kg/m^3",
+                "DR": "unitless",
+                "RC": "unitless",
+            },
+        )
+        meta.setdefault("ShearStiffnessDefinition", "mu = 2 |G|^2 / (G' + |G|)")
+        if like is not None:
+            meta.setdefault("SpatialReference", os.path.basename(str(like)))
+        meta_path = os.path.join(directory, f"{pre}_space-{space}_mremap.json")
+    else:
+        meta_path = os.path.join(directory, f"{pre}.json")
     with open(meta_path, "w") as f:
-        json.dump(_jsonable(payload.metadata), f, indent=2, sort_keys=True)
+        json.dump(meta, f, indent=2, sort_keys=True)
     written.append(meta_path)
 
     return written

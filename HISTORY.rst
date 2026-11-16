@@ -23,6 +23,13 @@ Unreleased
   material-property estimators: curl-based algebraic (direct) Helmholtz
   inversion for the complex shear modulus, and local frequency estimation
   (lognormal quadrature filter bank) for shear stiffness.
+* Add an FSL-free BIDS MRE pipeline (``elphy mre-process`` /
+  ``process_bids_mre``), the Python port of ``mre_toolbox``'s
+  ``proc_mbmre_lr_1.m`` and ``proc_mbmre_2.m``: ``load_bids_mre`` reads runs
+  written by ``proc_mbmre_lr_bids.m``; an ``elphy.mask`` module adds
+  ``brain_mask`` (dipy ``median_otsu``, optional ``elphy[mask]`` extra, or an
+  Otsu fallback) and in-plane ``erode_inplane``; outputs are BIDS derivative
+  NIfTI files with JSON sidecars that keep the source image's affine.
 * Modernize packaging: PEP 621 ``pyproject.toml``, ``src/`` layout,
   GitHub Actions CI (Python 3.10-3.14), and ``ruff`` for linting and
   formatting.

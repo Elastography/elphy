@@ -32,6 +32,12 @@ Masking
 .. automodule:: elphy.mask
    :members:
 
+BIDS pipeline
+-------------
+
+.. automodule:: elphy.pipeline
+   :members:
+
 Data I/O
 --------
 

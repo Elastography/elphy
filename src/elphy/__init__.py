@@ -51,6 +51,7 @@ from .operators import (
     curl,
     divergence,
 )
+from .pipeline import process_bids_mre
 from .strain import (
     motion_noise_amplitude,
     octahedral_normal_strain,
@@ -106,6 +107,7 @@ __all__ = [
     "BIDSMRERun",
     "brain_mask",
     "erode_inplane",
+    "process_bids_mre",
     "MREWavefield",
     "FENG2025_FREQUENCIES_HZ",
     "FENG2025_MEG_SENSITIVITY_RAD_PER_MM",

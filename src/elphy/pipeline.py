@@ -1,0 +1,500 @@
+"""BIDS MRE processing: the Python port of ``proc_mbmre_lr_1.m`` + ``proc_mbmre_2.m``.
+
+:func:`process_bids_mre` reads a run written by ``mre_toolbox``'s
+``proc_mbmre_lr_bids.m`` (see :func:`elphy.io.load_bids_mre`) and writes a
+BIDS derivative dataset at ``<bids_root>/derivatives/<pipeline_name>/``,
+without FSL. Every NIfTI keeps the source image's affine and header, so it
+overlays the raw ``_MREref``/``_part-phase_MRE`` images voxel for voxel,
+and every NIfTI has a JSON sidecar.
+
+MATLAB outputs and their derivative equivalents (``<stem>`` is
+``sub-<sub>_ses-<ses>_run-<run>``):
+
+==========================================  =================================================
+MATLAB                                      Derivative
+==========================================  =================================================
+``mre_raw.nii``, ``imgraw_mbmre.mat``       raw ``<stem>_part-phase_MRE`` / ``_part-mag_MRE``
+``t2stack.nii``, ``t2stack*.mat``           raw ``<stem>_MREref``
+``t2bet_mask`` / ``t2mask.nii`` (bet2)      ``<stem>_desc-brain_mask``
+``t2bet.nii`` (bet2 brain image)            ``<stem>_desc-brain_MREref``
+``t2mask_erode.nii``, ``t2mask_bet.mat``    ``<stem>_desc-eroded_mask``
+``maskx.nii`` (ITK-SNAP-editable),          ``<stem>_desc-final_mask``
+``t2mask_final.mat``, ``mre_mask.nii``
+``maskx_prev.nii``                          ``<stem>_desc-finalprev_mask``
+``t2mask.nii`` (``t2stack .* maskx``)       ``<stem>_desc-masked_MREref``
+``mre_phs.nii`` (masked wrapped phase)      ``<stem>_part-phase_desc-masked_MRE``
+``mre_output.nii``,                         ``<stem>_part-phase_desc-unwrapped_MRE``
+``mreimages_unwrap.mat``
+``disp.mat``                                ``<stem>_desc-displacement_MRE``
+``Xmotion``/``Ymotion``/``Zmotion``         ``<stem>_part-real_desc-wavefield_MRE``,
+(``mbmre_for_inversion.mat``)               ``<stem>_part-imag_desc-wavefield_MRE``
+``mreParams`` (FOV, freq, ``oss_snr``)      the ``_desc-wavefield_MRE`` JSON sidecars
+==========================================  =================================================
+
+``mre_mag.nii`` (``t2stack`` repeated once per volume, an input to
+``prelude`` only) has no counterpart; ``_MREref`` holds the same image.
+
+Masking workflow (``maskx.nii`` in MATLAB): the first run seeds
+``desc-final_mask`` from ``desc-eroded_mask``. Edit that file in ITK-SNAP
+and rerun with ``overwrite=True``; the edited mask is kept and used for
+unwrapping and the wavefield. ``replace_mask=True`` (MATLAB ``replacex``)
+reseeds it from the new eroded mask, keeping the old one as
+``desc-finalprev_mask``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import warnings
+
+import numpy as np
+
+__all__ = [
+    "process_bids_mre",
+]
+
+_BIDS_VERSION = "1.10.0"
+_CODE_URL = "https://github.com/Elastography/elphy"
+
+
+def _write_json(path, obj):
+    from .export import _jsonable
+
+    with open(path, "w") as f:
+        json.dump(_jsonable(obj), f, indent=2)
+        f.write("\n")
+
+
+def _ensure_derivative_dataset(deriv_root, pipeline_name):
+    """Create ``dataset_description.json`` and ``.bidsignore`` if missing."""
+    from . import __version__
+
+    os.makedirs(deriv_root, exist_ok=True)
+    desc = os.path.join(deriv_root, "dataset_description.json")
+    if not os.path.exists(desc):
+        _write_json(
+            desc,
+            {
+                "Name": f"{pipeline_name} MRE derivatives",
+                "BIDSVersion": _BIDS_VERSION,
+                "DatasetType": "derivative",
+                "GeneratedBy": [{"Name": "elphy", "Version": __version__, "CodeURL": _CODE_URL}],
+                "DatasetLinks": {"raw": "../../"},
+            },
+        )
+    # BIDS has no MRE datatype yet; keep the validator from rejecting mre/.
+    ignore = os.path.join(deriv_root, ".bidsignore")
+    line = "**/mre/"
+    existing = []
+    if os.path.exists(ignore):
+        with open(ignore) as f:
+            existing = [ln.strip() for ln in f]
+    if line not in existing:
+        with open(ignore, "a") as f:
+            f.write(line + "\n")
+
+
+class _Writer:
+    """Writes NIfTI + JSON pairs that share the source run's affine/header."""
+
+    def __init__(self, data, out_dir, deriv_root):
+        self.data = data
+        self.out_dir = out_dir
+        self.deriv_root = deriv_root
+        self.written = []
+
+    def path(self, entities_suffix):
+        return os.path.join(self.out_dir, f"{self.data.stem}_{entities_suffix}.nii.gz")
+
+    def uri(self, path):
+        rel = os.path.relpath(path, self.deriv_root).replace(os.sep, "/")
+        return f"bids::{rel}"
+
+    def save(self, entities_suffix, arr, dtype, sidecar, description):
+        import nibabel as nib
+
+        path = self.path(entities_suffix)
+        arr = np.asarray(arr)
+        src = self.data.reference_header if arr.ndim == 3 else self.data.phase_header
+        hdr = src.copy()
+        img = nib.Nifti1Image(arr.astype(dtype), self.data.affine, header=hdr)
+        img.set_data_dtype(dtype)
+        img.header.set_slope_inter(1.0, 0.0)
+        img.header["descrip"] = description[:79].encode()
+        nib.save(img, path)
+        _write_json(path[: -len(".nii.gz")] + ".json", sidecar)
+        self.written += [path, path[: -len(".nii.gz")] + ".json"]
+        return path
+
+
+def _load_mask(path, shape, affine):
+    import nibabel as nib
+
+    img = nib.load(path)
+    mask = np.asarray(img.dataobj) > 0
+    if mask.shape != tuple(shape):
+        raise ValueError(f"mask {path} has shape {mask.shape}, expected {tuple(shape)}")
+    if not np.allclose(img.affine, affine, atol=1e-3):
+        warnings.warn(
+            f"affine of {path} differs from the source run; using its voxels as-is",
+            stacklevel=3,
+        )
+    return mask
+
+
+def _oss_snr_mbmre_frame(unwrapped, mask, labels, voxel_size_mm):
+    """OSS-SNR of the unwrapped phase in ``oss_snr_filter.m``'s frame.
+
+    ``proc_mbmre_2.m`` computes the OSS-SNR on the unwrapped phase in
+    MATLAB's raw array order, with ``convdata.m`` placing the X, Y, Z
+    motions on array axes 0, 1, 2. The NIfTI axis convention is its own
+    inverse, so it maps the data back to that frame; X/Y/Z components are
+    then aligned with the strain derivatives as in MATLAB. The ratio is
+    unchanged by the phase-to-displacement scale and the offset flip.
+    """
+    from .io import _mbmre_axes_to_nifti
+    from .strain import motion_noise_amplitude, oss_snr
+    from .wavefield import temporal_harmonic
+
+    order = [labels.index(c) for c in ("X", "Y", "Z")]
+    offsets = _mbmre_axes_to_nifti(np.take(unwrapped, order, axis=4))
+    m = _mbmre_axes_to_nifti(mask)
+    amp = temporal_harmonic(offsets, offset_axis=3)
+    noise = motion_noise_amplitude(offsets, amp, offset_axis=3)
+    dx, dy, dz = voxel_size_mm
+    return oss_snr(amp, noise, (dy, dx, dz), mask=m, direction_axis=3)
+
+
+def process_bids_mre(
+    bids_root,
+    sub,
+    ses,
+    run=1,
+    *,
+    pipeline_name="elphy",
+    mask_method="median_otsu",
+    mask_kwargs=None,
+    erode=1,
+    erode_radius=2,
+    replace_mask=False,
+    mask_only=False,
+    overwrite=False,
+    displacement_units=None,
+):
+    """Mask, unwrap, and build the displacement wavefield for one BIDS MRE run.
+
+    Python/FSL-free port of ``proc_mbmre_lr_1.m`` followed by
+    ``proc_mbmre_2.m``; see the module docstring for the output files.
+
+    Steps:
+
+    1. :func:`elphy.mask.brain_mask` on ``_MREref`` (``bet2``) and
+       :func:`elphy.mask.erode_inplane` (``imerode``).
+    2. ``desc-final_mask``: seeded from the eroded mask, or the existing
+       (possibly hand-edited) file.
+    3. :func:`elphy.wavefield.unwrap_field` on the masked phase
+       (``prelude``), NaNs set to ``0`` first.
+    4. Offsets reversed when the sidecar's ``OffsetsReversed`` is true,
+       scaled by ``PhaseToDisplacementScale`` (``disp``).
+    5. :func:`elphy.wavefield.temporal_harmonic` (``fft(...)/(nj/2)``,
+       2nd bin), reordered to X, Y, Z components.
+    6. :func:`elphy.strain.oss_snr` (``oss_snr_filter.m``; see Notes).
+
+    Parameters
+    ----------
+    bids_root : str or path-like
+        Root of the raw BIDS dataset.
+    sub, ses : str
+        Subject and session labels, with or without prefixes.
+    run : int, optional
+        Run index (default ``1``).
+    pipeline_name : str, optional
+        Derivative dataset directory name under ``derivatives/``
+        (default ``"elphy"``).
+    mask_method : str, optional
+        Passed to :func:`elphy.mask.brain_mask` (default
+        ``"median_otsu"``).
+    mask_kwargs : dict, optional
+        Extra keyword arguments for the masking method.
+    erode : int, optional
+        Number of in-plane erosions (MATLAB ``erodes``; default ``1``).
+    erode_radius : int, optional
+        Diamond radius of each erosion (default ``2``).
+    replace_mask : bool, optional
+        Reseed ``desc-final_mask`` even if it exists, keeping the old one
+        as ``desc-finalprev_mask`` (MATLAB ``replacex``). Default ``False``.
+    mask_only : bool, optional
+        Stop after the masks (the ``proc_mbmre_lr_1.m`` stage), e.g. to
+        edit ``desc-final_mask`` before unwrapping. Default ``False``.
+    overwrite : bool, optional
+        Replace existing outputs. ``desc-final_mask`` is never overwritten
+        by this flag; use ``replace_mask``. Default ``False``.
+    displacement_units : str, optional
+        ``Units`` written to the displacement and wavefield sidecars (e.g.
+        ``"um"``), i.e. the units of phase (rad) times
+        ``PhaseToDisplacementScale``. Omitted when ``None`` (default).
+
+    Returns
+    -------
+    list of str
+        Paths written (NIfTI and JSON), plus the derivative dataset files
+        when newly created.
+
+    Notes
+    -----
+    The OSS-SNR follows McGarry et al. (2011) via
+    :func:`elphy.strain.oss_snr`, computed in the MATLAB array frame used
+    by ``oss_snr_filter.m``. It omits that script's per-volume spatial-mean
+    removal and its empirical ``1.35`` (and ``1/sqrt(2.5)`` for 4 offsets)
+    factors, and fixes ``OSS_noise.m``'s z-derivative indexing, so values
+    differ from historical ``mreParams.oss_snr``.
+
+    The wavefield components are the encoded X/Y/Z motions as stored, with
+    no sign change for the axis flips of the NIfTI convention, matching
+    ``Xmotion``/``Ymotion``/``Zmotion`` in ``mbmre_for_inversion.mat``.
+    """
+    from .io import load_bids_mre
+    from .mask import brain_mask, erode_inplane
+    from .wavefield import temporal_harmonic, unwrap_field
+
+    data = load_bids_mre(bids_root, sub, ses, run)
+    deriv_root = os.path.join(data.bids_root, "derivatives", pipeline_name)
+    out_dir = os.path.join(deriv_root, f"sub-{data.sub}", f"ses-{data.ses}", "mre")
+    w = _Writer(data, out_dir, deriv_root)
+
+    planned = [
+        "desc-brain_mask",
+        "desc-brain_MREref",
+        "desc-eroded_mask",
+    ]
+    if not mask_only:
+        planned += [
+            "desc-masked_MREref",
+            "part-phase_desc-masked_MRE",
+            "part-phase_desc-unwrapped_MRE",
+            "desc-displacement_MRE",
+            "part-real_desc-wavefield_MRE",
+            "part-imag_desc-wavefield_MRE",
+        ]
+    existing = [w.path(e) for e in planned if os.path.exists(w.path(e))]
+    if existing and not overwrite:
+        raise FileExistsError(
+            f"{len(existing)} output(s) already exist, e.g. {existing[0]} "
+            "(pass overwrite=True to replace them)"
+        )
+
+    created_dataset = not os.path.exists(os.path.join(deriv_root, "dataset_description.json"))
+    _ensure_derivative_dataset(deriv_root, pipeline_name)
+    os.makedirs(out_dir, exist_ok=True)
+    if created_dataset:
+        w.written += [
+            os.path.join(deriv_root, "dataset_description.json"),
+            os.path.join(deriv_root, ".bidsignore"),
+        ]
+
+    ref_uri = data.bids_uri("reference")
+    phase_uri = data.bids_uri("phase")
+    ref = np.nan_to_num(data.reference)
+
+    # ---- proc_mbmre_lr_1.m: bet2 + imerode ----
+    mask_kwargs = dict(mask_kwargs or {})
+    auto = brain_mask(ref, method=mask_method, **mask_kwargs)
+    brain_path = w.save(
+        "desc-brain_mask",
+        auto,
+        np.uint8,
+        {
+            "Type": "Brain",
+            "Description": "Automatic brain mask of the MRE magnitude reference "
+            "(replaces bet2 t2stack -m in proc_mbmre_lr_1.m).",
+            "Sources": [ref_uri],
+            "MaskMethod": mask_method,
+            "MaskParameters": mask_kwargs,
+        },
+        "brain mask",
+    )
+    w.save(
+        "desc-brain_MREref",
+        ref * auto,
+        np.float32,
+        {
+            "Description": "MRE magnitude reference within desc-brain_mask "
+            "(bet2 brain image t2bet).",
+            "Sources": [ref_uri, w.uri(brain_path)],
+        },
+        "brain-extracted MRE magnitude reference",
+    )
+    eroded = erode_inplane(auto, radius=erode_radius, iterations=erode)
+    eroded_path = w.save(
+        "desc-eroded_mask",
+        eroded,
+        np.uint8,
+        {
+            "Type": "Brain",
+            "Description": "desc-brain_mask eroded in-plane with a diamond element "
+            "(imerode(mask, strel('diamond', r)) in proc_mbmre_lr_1.m).",
+            "Sources": [w.uri(brain_path)],
+            "ErosionRadius": erode_radius,
+            "ErosionIterations": erode,
+        },
+        "eroded brain mask",
+    )
+
+    final_path = w.path("desc-final_mask")
+    if os.path.exists(final_path) and not replace_mask:
+        final = _load_mask(final_path, ref.shape, data.affine)
+    else:
+        if os.path.exists(final_path):
+            prev = w.path("desc-finalprev_mask")
+            for src, dst in (
+                (final_path, prev),
+                (final_path[: -len(".nii.gz")] + ".json", prev[: -len(".nii.gz")] + ".json"),
+            ):
+                if os.path.exists(src):
+                    shutil.copy2(src, dst)
+                    w.written.append(dst)
+        final = eroded
+        w.save(
+            "desc-final_mask",
+            final,
+            np.uint8,
+            {
+                "Type": "Brain",
+                "Description": "Mask used for unwrapping and the wavefield (maskx.nii). "
+                "Seeded from desc-eroded_mask; may have been edited by hand afterwards "
+                "(e.g. in ITK-SNAP).",
+                "Sources": [w.uri(eroded_path)],
+            },
+            "final MRE mask",
+        )
+    final_uri = w.uri(final_path)
+    if mask_only:
+        return w.written
+
+    # ---- proc_mbmre_2.m ----
+    meta = data.metadata
+    labels = data.direction_labels
+    if sorted(labels) != ["X", "Y", "Z"]:
+        raise ValueError(f"EncodingDirectionLabels must be X, Y, Z in some order; got {labels}")
+    reversed_offsets = bool(meta.get("OffsetsReversed", True))
+    scale = float(meta.get("PhaseToDisplacementScale", 1.764))
+    freq = data.frequency_hz
+    vox = data.voxel_size_mm
+    nx, ny, nz, n_off, n_dir = data.phase.shape
+    mask5 = final[:, :, :, None, None]
+
+    common = {
+        "VibrationFrequencyHz": freq,
+        "VoxelSizeMM": vox,
+        "MatrixSize": [nx, ny, nz],
+    }
+
+    w.save(
+        "desc-masked_MREref",
+        ref * final,
+        np.float32,
+        {
+            "Description": "MRE magnitude reference within desc-final_mask "
+            "(t2mask.nii in proc_mbmre_2.m).",
+            "Sources": [ref_uri, final_uri],
+        },
+        "masked MRE magnitude reference",
+    )
+
+    phase = np.nan_to_num(data.phase)
+    w.save(
+        "part-phase_desc-masked_MRE",
+        phase * mask5,
+        np.float32,
+        {
+            "Description": "Wrapped MRE phase within desc-final_mask (mre_phs.nii).",
+            "Sources": [phase_uri, final_uri],
+            "Units": "rad",
+            "DimensionLabels": ["x", "y", "z", "offset", "direction"],
+            "EncodingDirectionLabels": labels,
+            "OffsetsReversed": reversed_offsets,
+            **common,
+        },
+        "masked wrapped MRE phase (rad)",
+    )
+
+    unwrapped = unwrap_field(phase, mask=final)
+    unwrapped_path = w.save(
+        "part-phase_desc-unwrapped_MRE",
+        unwrapped,
+        np.float32,
+        {
+            "Description": "Spatially unwrapped MRE phase within desc-final_mask "
+            "(mre_output.nii from prelude in proc_mbmre_2.m).",
+            "Sources": [phase_uri, final_uri],
+            "Units": "rad",
+            "DimensionLabels": ["x", "y", "z", "offset", "direction"],
+            "EncodingDirectionLabels": labels,
+            "OffsetsReversed": reversed_offsets,
+            "UnwrappingMethod": "skimage.restoration.unwrap_phase (3-D, masked) "
+            "via elphy.wavefield.unwrap_field",
+            **common,
+        },
+        "unwrapped MRE phase (rad)",
+    )
+
+    disp = (np.flip(unwrapped, axis=3) if reversed_offsets else unwrapped) * scale
+    unit = {"Units": displacement_units} if displacement_units else {}
+    w.save(
+        "desc-displacement_MRE",
+        disp,
+        np.float32,
+        {
+            "Description": "Displacement per offset: unwrapped phase in "
+            "chronological offset order times PhaseToDisplacementScale (disp.mat).",
+            "Sources": [w.uri(unwrapped_path)],
+            **unit,
+            "DimensionLabels": ["x", "y", "z", "offset", "direction"],
+            "EncodingDirectionLabels": labels,
+            "OffsetsReversed": False,
+            "PhaseToDisplacementScale": scale,
+            **common,
+        },
+        "MRE displacement per offset",
+    )
+
+    harmonic = temporal_harmonic(disp, offset_axis=3)
+    xyz = [labels.index(c) for c in ("X", "Y", "Z")]
+    wave = np.take(harmonic, xyz, axis=3) * final[:, :, :, None]
+    snr = float(_oss_snr_mbmre_frame(unwrapped, final, labels, vox))
+    wave_meta = {
+        "Sources": [w.uri(unwrapped_path), final_uri],
+        **unit,
+        "DimensionLabels": ["x", "y", "z", "direction"],
+        "EncodingDirectionLabels": ["X", "Y", "Z"],
+        "Harmonic": 1,
+        "PhaseToDisplacementScale": scale,
+        "FieldOfViewMM": [nx * vox[0], ny * vox[1], nz * vox[2]],
+        "NumberOfOffsets": n_off,
+        "OSSSNR": snr,
+        "OSSSNRMethod": "elphy.strain.oss_snr (McGarry et al. 2011) on the unwrapped "
+        "phase in oss_snr_filter.m's MATLAB array frame; without that script's "
+        "spatial-mean removal and empirical 1.35 (1/sqrt(2.5) for 4 offsets) "
+        "factors, so not identical to historical mreParams.oss_snr.",
+        "AxisConvention": "Components are the encoded X/Y/Z motions as stored "
+        "(Xmotion/Ymotion/Zmotion of mbmre_for_inversion.mat), not sign-adjusted "
+        "for the axis flips of the NIfTI orientation.",
+        **common,
+    }
+    for part, arr in (("real", wave.real), ("imag", wave.imag)):
+        w.save(
+            f"part-{part}_desc-wavefield_MRE",
+            arr,
+            np.float32,
+            {
+                "Description": f"{part.capitalize()} part of the complex first-harmonic "
+                "displacement at the vibration frequency (fft over offsets / (n/2), "
+                "2nd bin; Xmotion/Ymotion/Zmotion in proc_mbmre_2.m).",
+                **wave_meta,
+            },
+            f"MRE wavefield ({part})",
+        )
+
+    return w.written

@@ -1,0 +1,251 @@
+"""Tests for elphy.io.load_bids_mre, elphy.mask, elphy.pipeline, and `elphy mre-process`."""
+
+import json
+
+import numpy as np
+import pytest
+from click.testing import CliRunner
+
+from elphy.cli import main
+from elphy.io import _mbmre_axes_to_nifti, load_bids_mre
+from elphy.mask import brain_mask, erode_inplane
+from elphy.pipeline import process_bids_mre
+
+nib = pytest.importorskip("nibabel")
+
+SHAPE = (24, 22, 10)
+N_OFF = 4
+LABELS = ["Z", "Y", "X"]
+AMPLITUDES = {"Z": 0.5, "Y": 0.7, "X": 0.9}
+VOX = (2.5, 2.5, 3.0)
+SCALE = 1.764
+STEM = "sub-TEST_ses-A_run-1"
+
+
+def _phantom_mask():
+    x, y, z = np.meshgrid(*(np.arange(n) for n in SHAPE), indexing="ij")
+    c = [(n - 1) / 2 for n in SHAPE]
+    r = ((x - c[0]) / 9) ** 2 + ((y - c[1]) / 8) ** 2 + ((z - c[2]) / 6) ** 2
+    return r <= 1.0
+
+
+def _true_wavefield():
+    """Complex first-harmonic phase per direction (in LABELS order), [x y z dir]."""
+    x = np.arange(SHAPE[0])[:, None, None]
+    psi = 2 * np.pi * x / SHAPE[0] + np.zeros(SHAPE)
+    return np.stack(
+        [AMPLITUDES[c] * np.exp(1j * (psi + 0.3 * i)) for i, c in enumerate(LABELS)], axis=-1
+    )
+
+
+def _write_bids_run(root, noise=0.0, seed=0):
+    """Write a run in the layout of proc_mbmre_lr_bids.m; return the true wavefield (XYZ)."""
+    rng = np.random.default_rng(seed)
+    obj = _phantom_mask()
+    ref = np.where(obj, 1000.0, 20.0) + rng.normal(0, 5.0, SHAPE)
+
+    amp = _true_wavefield()
+    t = 2 * np.pi * np.arange(N_OFF) / N_OFF
+    # Chronological series Re(A exp(i t)), stored with the offsets reversed.
+    series = np.real(amp[:, :, :, None, :] * np.exp(1j * t)[None, None, None, :, None])
+    phase = np.flip(series, axis=3) + rng.normal(0, noise, series.shape)
+    phase = np.angle(np.exp(1j * phase))
+    phase[0, 0, 0, 0, 0] = np.nan  # F_tot ratios can be NaN outside the object
+
+    mre = root / "sub-TEST" / "ses-A" / "mre"
+    mre.mkdir(parents=True)
+    aff = np.diag([*VOX, 1.0])
+    aff[:3, 3] = VOX  # make_nii origin convention used by proc_mbmre_lr_bids.m
+    for name, arr in (
+        ("part-phase_MRE", phase),
+        ("part-mag_MRE", np.ones_like(phase)),
+        ("MREref", ref),
+    ):
+        img = nib.Nifti1Image(arr.astype(np.float32), aff)
+        img.header.set_xyzt_units("mm")
+        img.set_sform(aff, code=2)
+        nib.save(img, mre / f"{STEM}_{name}.nii.gz")
+    (mre / f"{STEM}_MRE.json").write_text(
+        json.dumps(
+            {
+                "VibrationFrequencyHz": 50,
+                "DimensionLabels": ["x", "y", "z", "offset", "direction"],
+                "EncodingDirectionLabels": LABELS,
+                "OffsetsReversed": True,
+                "PhaseToDisplacementScale": SCALE,
+                "VoxelSizeMM": list(VOX),
+            }
+        )
+    )
+    return aff, np.stack([amp[..., LABELS.index(c)] for c in "XYZ"], axis=-1)
+
+
+def _out(root, suffix):
+    return root / "derivatives" / "elphy" / "sub-TEST" / "ses-A" / "mre" / f"{STEM}_{suffix}"
+
+
+# ---- io ----
+
+
+def test_mbmre_axes_to_nifti_is_its_own_inverse():
+    a = np.arange(4 * 3 * 2 * 5).reshape(4, 3, 2, 5)
+    np.testing.assert_array_equal(_mbmre_axes_to_nifti(_mbmre_axes_to_nifti(a)), a)
+
+
+def test_load_bids_mre(tmp_path):
+    aff, _ = _write_bids_run(tmp_path)
+    data = load_bids_mre(tmp_path, "sub-TEST", "ses-A", 1)
+    assert data.stem == STEM
+    assert data.phase.shape == (*SHAPE, N_OFF, 3)
+    assert data.reference.shape == SHAPE
+    np.testing.assert_allclose(data.affine, aff)
+    np.testing.assert_allclose(data.voxel_size_mm, VOX)
+    assert data.frequency_hz == 50.0
+    assert data.direction_labels == LABELS
+    assert data.paths["magnitude"].endswith("_part-mag_MRE.nii.gz")
+    assert data.bids_uri("reference") == f"bids:raw:sub-TEST/ses-A/mre/{STEM}_MREref.nii.gz"
+
+
+def test_load_bids_mre_missing_and_bad_labels(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_bids_mre(tmp_path, "TEST", "A")
+    with pytest.raises(ValueError, match="alphanumeric"):
+        load_bids_mre(tmp_path, "TE_ST", "A")
+
+
+# ---- mask ----
+
+
+def test_erode_inplane_matches_matlab_strel_diamond():
+    mask = np.zeros((11, 11, 3), dtype=bool)
+    mask[2:9, 2:9, :] = True
+    out = erode_inplane(mask, radius=2, iterations=1)
+    # In-plane only: every slice is eroded identically, none removed.
+    expected = np.zeros_like(mask)
+    expected[4:7, 4:7, :] = True
+    np.testing.assert_array_equal(out, expected)
+    np.testing.assert_array_equal(erode_inplane(mask, iterations=0), mask)
+    # As imerode, the volume border is not background.
+    full = np.ones((5, 5, 2), dtype=bool)
+    np.testing.assert_array_equal(erode_inplane(full), full)
+
+
+@pytest.mark.parametrize("method", ["otsu", "median_otsu"])
+def test_brain_mask_finds_phantom(method):
+    kwargs = {}
+    if method == "median_otsu":
+        pytest.importorskip("dipy")
+        # The phantom is only 10 slices thick: a smaller median filter than
+        # the brain-sized default keeps its edges.
+        kwargs = {"median_radius": 1, "numpass": 1}
+    rng = np.random.default_rng(1)
+    obj = _phantom_mask()
+    mag = np.where(obj, 1000.0, 20.0) + rng.normal(0, 5.0, SHAPE)
+    mask = brain_mask(mag, method=method, **kwargs)
+    dice = 2 * (mask & obj).sum() / (mask.sum() + obj.sum())
+    assert dice > 0.95
+
+
+def test_brain_mask_rejects_unknown_method():
+    with pytest.raises(ValueError, match="method"):
+        brain_mask(np.ones((4, 4, 4)), method="bet2")
+
+
+# ---- pipeline ----
+
+
+def test_process_bids_mre_outputs(tmp_path):
+    aff, expected = _write_bids_run(tmp_path, noise=0.01)
+    written = process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
+
+    deriv = tmp_path / "derivatives" / "elphy"
+    desc = json.loads((deriv / "dataset_description.json").read_text())
+    assert desc["DatasetType"] == "derivative"
+    assert desc["GeneratedBy"][0]["Name"] == "elphy"
+    assert "**/mre/" in (deriv / ".bidsignore").read_text()
+
+    names = [
+        "desc-brain_mask",
+        "desc-brain_MREref",
+        "desc-eroded_mask",
+        "desc-final_mask",
+        "desc-masked_MREref",
+        "part-phase_desc-masked_MRE",
+        "part-phase_desc-unwrapped_MRE",
+        "desc-displacement_MRE",
+        "part-real_desc-wavefield_MRE",
+        "part-imag_desc-wavefield_MRE",
+    ]
+    for name in names:
+        nii, js = _out(tmp_path, f"{name}.nii.gz"), _out(tmp_path, f"{name}.json")
+        assert str(nii) in written and str(js) in written
+        img = nib.load(nii)
+        # Same grid as the raw run, including the translation and sform code.
+        np.testing.assert_allclose(img.affine, aff)
+        assert int(img.header["sform_code"]) == 2
+        assert "Sources" in json.loads(js.read_text())
+
+    assert nib.load(_out(tmp_path, "desc-displacement_MRE.nii.gz")).shape == (*SHAPE, N_OFF, 3)
+    assert nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).shape == (*SHAPE, 3)
+
+    final = np.asarray(nib.load(_out(tmp_path, "desc-final_mask.nii.gz")).dataobj) > 0
+    eroded = np.asarray(nib.load(_out(tmp_path, "desc-eroded_mask.nii.gz")).dataobj) > 0
+    np.testing.assert_array_equal(final, eroded)
+
+    re = nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(tmp_path, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    wave = re + 1j * im
+    # Added phase noise of 0.01 rad gives ~0.0125 per component after scaling.
+    err = np.abs(wave[final] - SCALE * expected[final])
+    assert np.median(err) < 0.02 and err.max() < 0.1
+    assert np.all(wave[~final] == 0)
+
+    meta = json.loads(_out(tmp_path, "part-real_desc-wavefield_MRE.json").read_text())
+    assert meta["EncodingDirectionLabels"] == ["X", "Y", "Z"]
+    assert meta["VibrationFrequencyHz"] == 50.0
+    assert meta["FieldOfViewMM"] == pytest.approx([s * v for s, v in zip(SHAPE, VOX)])
+    assert np.isfinite(meta["OSSSNR"]) and meta["OSSSNR"] > 0
+    assert "Units" not in meta
+    assert meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_desc-final_mask.nii.gz"
+
+
+def test_process_bids_mre_keeps_edited_mask(tmp_path):
+    _write_bids_run(tmp_path, noise=0.01)
+    process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", mask_only=True)
+    assert not _out(tmp_path, "part-phase_desc-unwrapped_MRE.nii.gz").exists()
+
+    # Hand-edit the final mask (as in ITK-SNAP): drop the top slices.
+    path = _out(tmp_path, "desc-final_mask.nii.gz")
+    img = nib.load(path)
+    edited = np.asarray(img.dataobj).copy()
+    edited[:, :, 7:] = 0
+    nib.save(nib.Nifti1Image(edited, img.affine, img.header), path)
+
+    with pytest.raises(FileExistsError):
+        process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
+    process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", overwrite=True)
+    np.testing.assert_array_equal(np.asarray(nib.load(path).dataobj), edited)
+    unwrapped = nib.load(_out(tmp_path, "part-phase_desc-unwrapped_MRE.nii.gz")).get_fdata()
+    assert np.all(unwrapped[:, :, 7:] == 0)
+
+    # replace_mask reseeds the final mask and keeps the edited one.
+    process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", overwrite=True, replace_mask=True)
+    prev = _out(tmp_path, "desc-finalprev_mask.nii.gz")
+    np.testing.assert_array_equal(np.asarray(nib.load(prev).dataobj), edited)
+    assert _out(tmp_path, "desc-finalprev_mask.json").exists()
+    assert np.asarray(nib.load(path).dataobj)[:, :, 7:].any()
+
+
+def test_cli_mre_process(tmp_path):
+    _write_bids_run(tmp_path, noise=0.01)
+    runner = CliRunner()
+    args = ["mre-process", str(tmp_path), "--sub", "TEST", "--ses", "A", "--mask-method", "otsu"]
+    result = runner.invoke(main, [*args, "--displacement-units", "um"])
+    assert result.exit_code == 0, result.output
+    assert str(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")) in result.output
+    meta = json.loads(_out(tmp_path, "desc-displacement_MRE.json").read_text())
+    assert meta["Units"] == "um"
+
+    again = runner.invoke(main, args)
+    assert again.exit_code != 0
+    assert "already exist" in again.output

@@ -55,6 +55,12 @@ dev = [
 docs = [
     "sphinx>=5.0",
 ]
+# Automatic brain masking with pre-trained nnU-Net models (elphy.masking).
+# For GPU inference install a CUDA build of PyTorch first (see pytorch.org).
+mask = [
+    "torch>=2.1",
+    "nnunetv2>=2.5",
+]
 
 [project.urls]
 Homepage = "https://github.com/Elastography/elphy"

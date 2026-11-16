@@ -64,6 +64,11 @@ Features
   (Oliphant 2001; Sinkus et al. 2005) for the complex shear modulus, and
   local frequency estimation via lognormal quadrature filters (Knutsson
   1994; Manduca et al. 1996) for shear stiffness.
+* **Automatic masking** — brain masks for the MRE runs of a BIDS dataset
+  from a pre-trained nnU-Net model, written to ``derivatives/nnunet``
+  (``elphy mask``, ``elphy.masking``; optional ``mask`` extra, weights
+  downloaded separately).  See the *Automatic masking* docs page for
+  using and training models.
 * **Solver-agnostic export** — write the complex wavefield to a
   self-describing inversion payload with writers for MATLAB ``.mat`` (the
   historical ``mbmre`` handoff), NumPy ``.npz`` (lossless round trip), and
@@ -111,7 +116,8 @@ Roadmap
 
 * Alignment of derivatives with the BIDS standard, following the
   qMRI-BIDS extension (BEP001) precedent, toward a BIDS extension
-  proposal for MRE.
+  proposal for MRE.  The current draft layout and metadata are on the
+  *BIDS layout for MRE* docs page.
 
 
 Credits

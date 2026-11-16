@@ -26,6 +26,18 @@ Inversion
 .. automodule:: elphy.inversion
    :members:
 
+BIDS
+----
+
+.. automodule:: elphy.bids
+   :members:
+
+Masking
+-------
+
+.. automodule:: elphy.masking
+   :members:
+
 Data I/O
 --------
 

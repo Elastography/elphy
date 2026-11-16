@@ -215,7 +215,10 @@ def process_bids_mre(
         (default ``"elphy"``).
     mask_method : str, optional
         Passed to :func:`elphy.mask.brain_mask` (default
-        ``"median_otsu"``).
+        ``"median_otsu"``). ``"nnunet"`` uses the pre-trained nnU-Net
+        model of :mod:`elphy.masking` on ``_MREref``; the voxel size is
+        taken from the image header. That model predicts the final brain
+        mask directly, so consider ``erode=0`` with it.
     mask_kwargs : dict, optional
         Extra keyword arguments for the masking method.
     erode : int, optional
@@ -300,7 +303,11 @@ def process_bids_mre(
 
     # ---- proc_mbmre_lr_1.m: bet2 + imerode ----
     mask_kwargs = dict(mask_kwargs or {})
-    auto = brain_mask(ref, method=mask_method, **mask_kwargs)
+    if mask_method == "nnunet":
+        mask_kwargs.setdefault("model", "brain-magnitude")
+        auto = brain_mask(ref, method=mask_method, voxel_size=data.voxel_size_mm, **mask_kwargs)
+    else:
+        auto = brain_mask(ref, method=mask_method, **mask_kwargs)
     brain_path = w.save(
         "desc-brain_mask",
         auto,

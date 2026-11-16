@@ -62,6 +62,7 @@ __all__ = [
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
     "temporal_harmonic",
+    "harmonic_to_offsets",
     "raw_phase_to_wavefield",
 ]
 
@@ -345,6 +346,59 @@ def temporal_harmonic(field, offset_axis=3, harmonic=1, flip=False):
         field = np.flip(field, axis=offset_axis)
     spectrum = np.fft.fft(field, axis=offset_axis) / (n_offset / 2.0)
     return np.take(spectrum, harmonic, axis=offset_axis)
+
+
+def harmonic_to_offsets(amplitude, n_offsets, offset_axis=3, flip=False, dc=None):
+    """Resynthesize temporal-offset snapshots from a first-harmonic amplitude.
+
+    The inverse of :func:`temporal_harmonic` (``harmonic=1``): for a complex
+    amplitude ``U = A * exp(i*varphi)`` it returns the real snapshots
+
+        xi_k = Re(U * exp(2*pi*i*k / n_offsets)) = A * cos(2*pi*k/n_offsets + varphi),
+
+    for ``k = 0 .. n_offsets - 1``, i.e. the motion at times
+    ``t_k = k / (n_offsets * f)`` across one vibration cycle at drive
+    frequency ``f``.  ``temporal_harmonic(harmonic_to_offsets(U, n), ...)``
+    returns ``U`` exactly.
+
+    Only the drive-frequency content is recovered: the temporal mean (pass
+    it as ``dc``) and any higher harmonics or noise that
+    :func:`temporal_harmonic` discarded cannot be restored, so the result
+    is a band-limited version of the acquired offsets.
+
+    Parameters
+    ----------
+    amplitude : array_like
+        Complex first-harmonic amplitude, e.g. ``field[x, y, z, direction]``
+        (unwrapped phase in radians or displacement, as produced).
+    n_offsets : int
+        Number of phase offsets acquired per vibration cycle (at least 3;
+        with 2 offsets the first harmonic is the Nyquist bin and its phase
+        is not recoverable).
+    offset_axis : int, optional
+        Position of the new offset axis in the output (default ``3``, the
+        canonical ``[x, y, z, offset, direction, ...]`` layout).
+    flip : bool, optional
+        Use the same value that was passed to :func:`temporal_harmonic`, so
+        the offsets come back in acquisition order.  Default ``False``.
+    dc : array_like, optional
+        Temporal mean to add back, broadcastable against ``amplitude``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Real array with an offset axis of length ``n_offsets`` inserted at
+        ``offset_axis``.
+    """
+    if n_offsets < 3:
+        raise ValueError("n_offsets must be at least 3 to recover the first harmonic")
+    amplitude = np.asarray(amplitude, dtype=complex)
+    phasor = np.exp(2j * np.pi * np.arange(n_offsets) / n_offsets)
+    snaps = np.real(amplitude[..., np.newaxis] * phasor)
+    if dc is not None:
+        snaps = snaps + np.asarray(dc, dtype=float)[..., np.newaxis]
+    snaps = np.moveaxis(snaps, -1, offset_axis)
+    return np.flip(snaps, axis=offset_axis) if flip else snaps
 
 
 def raw_phase_to_wavefield(

@@ -12,6 +12,10 @@ __email__ = "aandrsn3@illinois.edu"
 __version__ = "0.1.0"
 
 # Core wavefield operations (numpy-only; always importable).
+# ``masking`` is exposed as a submodule only: its torch / nnU-Net
+# dependencies are optional and imported lazily inside its functions.
+from . import bids, masking
+
 # I/O helpers (scipy / h5py imported lazily inside the functions).
 from .export import (
     InversionPayload,
@@ -61,6 +65,7 @@ from .strain import (
 )
 from .wavefield import (
     combine_encodings,
+    harmonic_to_offsets,
     meg_sensitivity_muthupillai,
     phase_to_displacement,
     raw_phase_to_wavefield,
@@ -70,12 +75,15 @@ from .wavefield import (
 )
 
 __all__ = [
+    "bids",
+    "masking",
     "wrap_to_pi",
     "combine_encodings",
     "unwrap_field",
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
     "temporal_harmonic",
+    "harmonic_to_offsets",
     "raw_phase_to_wavefield",
     "bandpass_filter",
     "curl",

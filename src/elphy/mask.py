@@ -6,9 +6,9 @@ Python replacement for the FSL steps of ``mre_toolbox``'s
     bet2 t2stack t2bet -m -f 0.6 -w 1          ->  brain_mask
     imerode(mask, strel('diamond', 2))  x erodes ->  erode_inplane
 
-:func:`brain_mask` dispatches on ``method`` so that further methods (e.g. a
-learned skull-stripper such as SynthStrip or HD-BET) can be added without
-changing callers.
+:func:`brain_mask` dispatches on ``method`` so that further methods can be
+added without changing callers. ``"nnunet"`` delegates to the pre-trained
+nnU-Net models of :mod:`elphy.masking`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ __all__ = [
 ]
 
 #: Methods accepted by :func:`brain_mask`.
-MASK_METHODS = ("median_otsu", "otsu")
+MASK_METHODS = ("median_otsu", "otsu", "nnunet")
 
 
 def _largest_component(mask):
@@ -63,6 +63,14 @@ def _mask_otsu(magnitude, fill_holes=True):
     return mask
 
 
+def _mask_nnunet(magnitude, voxel_size=None, model="brain-magnitude", **kwargs):
+    from .masking import predict_mask
+
+    if voxel_size is None:
+        raise ValueError('method "nnunet" needs voxel_size=(dx, dy, dz) in mm')
+    return predict_mask(magnitude, voxel_size, model=model, **kwargs)
+
+
 def brain_mask(magnitude, method="median_otsu", **kwargs):
     """Automatic brain mask from an MRE magnitude reference image.
 
@@ -73,7 +81,7 @@ def brain_mask(magnitude, method="median_otsu", **kwargs):
     magnitude : array_like
         3-D magnitude image ``[x, y, z]`` (the ``_MREref`` /
         ``t2stack``).
-    method : {"median_otsu", "otsu"}, optional
+    method : {"median_otsu", "otsu", "nnunet"}, optional
         ``"median_otsu"`` (default) uses
         :func:`dipy.segment.mask.median_otsu`, designed for T2-weighted b0
         images that resemble MRE magnitude images; requires ``dipy``
@@ -82,6 +90,12 @@ def brain_mask(magnitude, method="median_otsu", **kwargs):
         is 4), ``numpass=2``, ``dilate=None``, ``finalize_mask=True``.
         ``"otsu"`` is a dependency-free fallback: an Otsu threshold, the
         largest connected component, and hole filling (``fill_holes``).
+        ``"nnunet"`` predicts the mask with a pre-trained nnU-Net model
+        (:func:`elphy.masking.predict_mask`); requires ``torch`` and
+        ``nnunetv2`` (``pip install elphy[nnunet]``) and the keyword
+        ``voxel_size=(dx, dy, dz)`` in mm. ``model`` (default
+        ``"brain-magnitude"``) and the :class:`elphy.masking.BrainMasker`
+        keywords (``model_dir``, ``device``, ``folds``, ...) are accepted.
     **kwargs
         Passed to the selected method.
 
@@ -97,6 +111,8 @@ def brain_mask(magnitude, method="median_otsu", **kwargs):
         return _mask_median_otsu(magnitude, **kwargs)
     if method == "otsu":
         return _mask_otsu(magnitude, **kwargs)
+    if method == "nnunet":
+        return _mask_nnunet(magnitude, **kwargs)
     raise ValueError(f"method must be one of {MASK_METHODS}, got {method!r}")
 
 

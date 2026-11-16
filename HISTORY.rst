@@ -27,9 +27,23 @@ Unreleased
   ``process_bids_mre``), the Python port of ``mre_toolbox``'s
   ``proc_mbmre_lr_1.m`` and ``proc_mbmre_2.m``: ``load_bids_mre`` reads runs
   written by ``proc_mbmre_lr_bids.m``; an ``elphy.mask`` module adds
-  ``brain_mask`` (dipy ``median_otsu``, optional ``elphy[mask]`` extra, or an
-  Otsu fallback) and in-plane ``erode_inplane``; outputs are BIDS derivative
+  ``brain_mask`` (dipy ``median_otsu``, optional ``elphy[mask]`` extra, an Otsu
+  fallback, or the nnU-Net model of ``elphy.masking``) and in-plane ``erode_inplane``; outputs are BIDS derivative
   NIfTI files with JSON sidecars that keep the source image's affine.
+* Add an ``elphy.bids`` module with a draft BIDS layout and metadata for
+  MRE: a run-level sidecar (``VibrationFrequency``,
+  ``NumberOfPhaseOffsets``, wavefield units and harmonic convention)
+  written by ``elphy mbmre2nifti`` or added with ``elphy mre-sidecar``, and
+  post-reconstruction phase as ``sourcedata`` with ``PhaseUnwrapped`` /
+  ``PhaseUnwrappingMethod``.
+* Add ``harmonic_to_offsets``, the inverse of ``temporal_harmonic``, to
+  resynthesize phase-offset snapshots from the complex wavefield.
+* Add an ``elphy.masking`` module for automatic brain masking of BIDS MRE
+  data with a pre-trained nnU-Net model (J. D. Squire): ``elphy mask``
+  writes ``derivatives/nnunet`` masks, ``elphy mask-dataset`` and
+  ``elphy mask-splits`` prepare nnU-Net training from BIDS with
+  subject-grouped folds, and ``elphy mask-package`` builds a slim model
+  archive for distribution.  Requires the new ``nnunet`` extra.
 * Modernize packaging: PEP 621 ``pyproject.toml``, ``src/`` layout,
   GitHub Actions CI (Python 3.10-3.14), and ``ruff`` for linting and
   formatting.

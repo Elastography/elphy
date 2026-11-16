@@ -26,10 +26,22 @@ Inversion
 .. automodule:: elphy.inversion
    :members:
 
+BIDS
+----
+
+.. automodule:: elphy.bids
+   :members:
+
 Masking
 -------
 
 .. automodule:: elphy.mask
+   :members:
+
+nnU-Net masking
+---------------
+
+.. automodule:: elphy.masking
    :members:
 
 BIDS pipeline

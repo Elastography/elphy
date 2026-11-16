@@ -12,6 +12,9 @@
 pytest>=7.0
 coverage>=6.0
 
+# Brain masking (elphy[mask]; elphy.mask.brain_mask method="median_otsu")
+dipy>=1.9
+
 # Packaging / release
 bumpversion>=0.6.0
 wheel>=0.38.0

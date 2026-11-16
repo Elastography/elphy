@@ -26,6 +26,12 @@ Inversion
 .. automodule:: elphy.inversion
    :members:
 
+Masking
+-------
+
+.. automodule:: elphy.mask
+   :members:
+
 Data I/O
 --------
 

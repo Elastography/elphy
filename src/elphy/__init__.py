@@ -40,6 +40,10 @@ from .io import (
     load_nli_reconprops,
     load_scidb_feng2025,
 )
+from .mask import (
+    brain_mask,
+    erode_inplane,
+)
 from .operators import (
     bandpass_filter,
     curl,
@@ -96,6 +100,8 @@ __all__ = [
     "load_mbmre_for_inversion",
     "load_nli_reconprops",
     "load_scidb_feng2025",
+    "brain_mask",
+    "erode_inplane",
     "MREWavefield",
     "FENG2025_FREQUENCIES_HZ",
     "FENG2025_MEG_SENSITIVITY_RAD_PER_MM",

@@ -44,7 +44,11 @@ dependencies = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
+mask = [
+    "dipy>=1.9",
+]
 dev = [
+    "dipy>=1.9",
     "pytest>=7.0",
     "coverage>=6.0",
     "ruff>=0.6",

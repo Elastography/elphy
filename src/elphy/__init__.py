@@ -34,7 +34,9 @@ from .inversion import (
 from .io import (
     FENG2025_FREQUENCIES_HZ,
     FENG2025_MEG_SENSITIVITY_RAD_PER_MM,
+    BIDSMRERun,
     MREWavefield,
+    load_bids_mre,
     load_mat_array,
     load_mbmre_for_inversion,
     load_nli_reconprops,
@@ -100,6 +102,8 @@ __all__ = [
     "load_mbmre_for_inversion",
     "load_nli_reconprops",
     "load_scidb_feng2025",
+    "load_bids_mre",
+    "BIDSMRERun",
     "brain_mask",
     "erode_inplane",
     "MREWavefield",

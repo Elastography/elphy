@@ -182,6 +182,7 @@ def process_bids_mre(
     mask_only=False,
     overwrite=False,
     displacement_units=None,
+    phase_scale=None,
 ):
     """Mask, unwrap, and build the displacement wavefield for one BIDS MRE run.
 
@@ -197,7 +198,8 @@ def process_bids_mre(
     3. :func:`elphy.wavefield.unwrap_field` on the masked phase
        (``prelude``), NaNs set to ``0`` first.
     4. Offsets reversed when the sidecar's ``OffsetsReversed`` is true,
-       scaled by ``PhaseToDisplacementScale`` (``disp``).
+       scaled by ``phase_scale`` or the sidecar's
+       ``PhaseToDisplacementScale`` (``disp``).
     5. :func:`elphy.wavefield.temporal_harmonic` (``fft(...)/(nj/2)``,
        2nd bin), reordered to X, Y, Z components.
     6. :func:`elphy.strain.oss_snr` (``oss_snr_filter.m``; see Notes).
@@ -238,6 +240,12 @@ def process_bids_mre(
         ``Units`` written to the displacement and wavefield sidecars (e.g.
         ``"um"``), i.e. the units of phase (rad) times
         ``PhaseToDisplacementScale``. Omitted when ``None`` (default).
+    phase_scale : float, optional
+        Displacement per radian of phase, overriding the sidecar's
+        ``PhaseToDisplacementScale``. One of the two is required; compute
+        it from the motion-encoding gradient with
+        :func:`elphy.wavefield.meg_encoding_efficiency` (``1e6 / k`` for
+        micrometres per radian).
 
     Returns
     -------
@@ -386,7 +394,14 @@ def process_bids_mre(
     if sorted(labels) != ["X", "Y", "Z"]:
         raise ValueError(f"EncodingDirectionLabels must be X, Y, Z in some order; got {labels}")
     reversed_offsets = bool(meta.get("OffsetsReversed", True))
-    scale = float(meta.get("PhaseToDisplacementScale", 1.764))
+    if phase_scale is None:
+        phase_scale = meta.get("PhaseToDisplacementScale")
+    if phase_scale is None:
+        raise ValueError(
+            "No phase-to-displacement scale: the MRE sidecar has no "
+            "PhaseToDisplacementScale; pass phase_scale (see meg_encoding_efficiency)."
+        )
+    scale = float(phase_scale)
     freq = data.frequency_hz
     vox = data.voxel_size_mm
     nx, ny, nz, n_off, n_dir = data.phase.shape

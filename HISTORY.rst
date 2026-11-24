@@ -8,6 +8,10 @@ Unreleased
 * Add wavefield core (polarity combination, phase unwrapping, Muthupillai
   phase-to-displacement) and MRE data I/O, including a loader for the
   Feng et al. 2025 public dataset.
+* ``process_bids_mre`` / ``elphy mre-process`` no longer fall back to
+  MATLAB's hard-coded 1.764 phase-to-displacement scale: the MRE sidecar's
+  ``PhaseToDisplacementScale`` or the new ``phase_scale`` / ``--phase-scale``
+  is required.
 * Add ``meg_waveform`` (sampled trapezoidal flow-compensated or bipolar MEG)
   and ``meg_encoding_efficiency`` (phase per metre of displacement for any
   sampled MEG waveform), the general form of ``mre_toolbox``'s

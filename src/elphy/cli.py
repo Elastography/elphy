@@ -301,6 +301,13 @@ def nli2nifti(mat_path, prefix, out_dir, bids, like, space):
     default=None,
     help="Units of the displacement/wavefield outputs for their sidecars, e.g. um.",
 )
+@click.option(
+    "--phase-scale",
+    type=float,
+    default=None,
+    help="Displacement per radian (e.g. um/rad), overriding the sidecar's "
+    "PhaseToDisplacementScale; required when the sidecar has none.",
+)
 def mre_process(
     bids_root,
     sub,
@@ -318,6 +325,7 @@ def mre_process(
     overwrite,
     pipeline_name,
     displacement_units,
+    phase_scale,
 ):
     """Mask, unwrap, and build the displacement wavefield for a BIDS MRE run.
 
@@ -356,6 +364,7 @@ def mre_process(
             mask_only=mask_only,
             overwrite=overwrite,
             displacement_units=displacement_units,
+            phase_scale=phase_scale,
         )
     except ImportError as exc:
         extra = "nnunet" if mask_method == "nnunet" else "mask"

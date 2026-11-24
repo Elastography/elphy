@@ -38,7 +38,7 @@ def _true_wavefield():
     )
 
 
-def _write_bids_run(root, noise=0.0, seed=0):
+def _write_bids_run(root, noise=0.0, seed=0, scale=SCALE):
     """Write a run in the layout of proc_mbmre_lr_bids.m; return the true wavefield (XYZ)."""
     rng = np.random.default_rng(seed)
     obj = _phantom_mask()
@@ -65,18 +65,17 @@ def _write_bids_run(root, noise=0.0, seed=0):
         img.header.set_xyzt_units("mm")
         img.set_sform(aff, code=2)
         nib.save(img, mre / f"{STEM}_{name}.nii.gz")
-    (mre / f"{STEM}_MRE.json").write_text(
-        json.dumps(
-            {
-                "VibrationFrequencyHz": 50,
-                "DimensionLabels": ["x", "y", "z", "offset", "direction"],
-                "EncodingDirectionLabels": LABELS,
-                "OffsetsReversed": True,
-                "PhaseToDisplacementScale": SCALE,
-                "VoxelSizeMM": list(VOX),
-            }
-        )
-    )
+    meta = {
+        "VibrationFrequencyHz": 50,
+        "DimensionLabels": ["x", "y", "z", "offset", "direction"],
+        "EncodingDirectionLabels": LABELS,
+        "OffsetsReversed": True,
+        "PhaseToDisplacementScale": scale,
+        "VoxelSizeMM": list(VOX),
+    }
+    if scale is None:
+        del meta["PhaseToDisplacementScale"]
+    (mre / f"{STEM}_MRE.json").write_text(json.dumps(meta))
     return aff, np.stack([amp[..., LABELS.index(c)] for c in "XYZ"], axis=-1)
 
 
@@ -207,6 +206,24 @@ def test_process_bids_mre_outputs(tmp_path):
     assert np.isfinite(meta["OSSSNR"]) and meta["OSSSNR"] > 0
     assert "Units" not in meta
     assert meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_desc-final_mask.nii.gz"
+
+
+def test_process_bids_mre_phase_scale(tmp_path):
+    # No scale in the sidecar and none passed: refuse rather than guess.
+    _write_bids_run(tmp_path, scale=None)
+    with pytest.raises(ValueError, match="PhaseToDisplacementScale"):
+        process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
+
+    # An explicit scale wins over the sidecar's.
+    _, expected = _write_bids_run(tmp_path / "b")
+    process_bids_mre(tmp_path / "b", "TEST", "A", mask_method="otsu", phase_scale=2.5)
+    root = tmp_path / "b"
+    final = np.asarray(nib.load(_out(root, "desc-final_mask.nii.gz")).dataobj) > 0
+    re = nib.load(_out(root, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(root, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    np.testing.assert_allclose((re + 1j * im)[final], 2.5 * expected[final], atol=1e-4)
+    meta = json.loads(_out(root, "desc-displacement_MRE.json").read_text())
+    assert meta["PhaseToDisplacementScale"] == 2.5
 
 
 def test_process_bids_mre_keeps_edited_mask(tmp_path):

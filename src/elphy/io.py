@@ -17,7 +17,7 @@ Currently supported:
   (``mre_toolbox``'s ``ReconProps.mat``): see
   :func:`load_nli_reconprops`, the counterpart to
   :func:`elphy.export.export_nli_nifti`.
-* BIDS MRE runs written by ``mre_toolbox``'s ``proc_mbmre_lr_bids.m``:
+* BIDS MRE runs written by ``proc_mbmre_lr_bids.m`` (BPSMatlab ``recon_lr``):
   see :func:`load_bids_mre`.
 """
 
@@ -564,7 +564,7 @@ class BIDSMRERun:
 
 
 def load_bids_mre(bids_root, sub, ses, run=1):
-    """Load one MRE run written by ``mre_toolbox``'s ``proc_mbmre_lr_bids.m``.
+    """Load one MRE run written by ``proc_mbmre_lr_bids.m`` (BPSMatlab ``recon_lr``).
 
     Reads, from ``<bids_root>/sub-<sub>/ses-<ses>/mre/``::
 

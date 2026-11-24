@@ -55,7 +55,7 @@ from .operators import (
     curl,
     divergence,
 )
-from .pipeline import process_bids_mre
+from .pipeline import phase_scale_from_metadata, process_bids_mre
 from .strain import (
     motion_noise_amplitude,
     octahedral_normal_strain,
@@ -88,6 +88,7 @@ __all__ = [
     "meg_encoding_efficiency",
     "temporal_harmonic",
     "harmonic_to_offsets",
+    "phase_scale_from_metadata",
     "raw_phase_to_wavefield",
     "bandpass_filter",
     "curl",

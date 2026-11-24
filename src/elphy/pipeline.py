@@ -1,8 +1,8 @@
 """BIDS MRE processing: the Python port of ``proc_mbmre_lr_1.m`` + ``proc_mbmre_2.m``.
 
-:func:`process_bids_mre` reads a run written by ``mre_toolbox``'s
-``proc_mbmre_lr_bids.m`` (see :func:`elphy.io.load_bids_mre`) and writes a
-BIDS derivative dataset at ``<bids_root>/derivatives/<pipeline_name>/``,
+:func:`process_bids_mre` reads a run written by BPSMatlab's
+``recon_lr/proc_mbmre_lr_bids.m`` (see :func:`elphy.io.load_bids_mre`) and
+writes a BIDS derivative dataset at ``<bids_root>/derivatives/<pipeline_name>/``,
 without FSL. Every NIfTI keeps the source image's affine and header, so it
 overlays the raw ``_MREref``/``_part-phase_MRE`` images voxel for voxel,
 and every NIfTI has a JSON sidecar.
@@ -53,7 +53,23 @@ import numpy as np
 
 __all__ = [
     "process_bids_mre",
+    "phase_scale_from_metadata",
 ]
+
+#: ``MotionEncodingGradient`` sidecar fields read by
+#: :func:`phase_scale_from_metadata`, with descriptions.
+MEG_FIELDS = {
+    "AmplitudeMilliTeslaPerMeter": "Peak MEG amplitude in mT/m.",
+    "RampMicroseconds": "Ramp time of each MEG lobe in microseconds.",
+    "Shape": 'Lobe layout: "flow_compensated" or "bipolar" (elphy.wavefield.MEG_SHAPES).',
+    "RasterMicroseconds": "Gradient raster time in microseconds.",
+    "NumberOfBlocks": (
+        "MEG blocks whose phase adds, e.g. 2 for a spin echo with one block on "
+        "each side of the refocusing pulse."
+    ),
+    "FrequencyHz": "MEG frequency in Hz (optional; default the vibration frequency).",
+    "NumberOfPeriods": "MEG periods per block (optional; default 1).",
+}
 
 _BIDS_VERSION = "1.10.0"
 _CODE_URL = "https://github.com/Elastography/elphy"
@@ -167,6 +183,62 @@ def _oss_snr_mbmre_frame(unwrapped, mask, labels, voxel_size_mm):
     return oss_snr(amp, noise, (dy, dx, dz), mask=m, direction_axis=3)
 
 
+def phase_scale_from_metadata(meta):
+    """Displacement per radian of phase (um/rad) from an MRE sidecar.
+
+    Builds the motion-encoding gradient described by the sidecar's
+    ``MotionEncodingGradient`` (see :data:`MEG_FIELDS`) with
+    :func:`elphy.wavefield.meg_waveform`, and returns ``1e6 / k`` for its
+    efficiency ``k`` (:func:`elphy.wavefield.meg_encoding_efficiency`) at
+    ``VibrationFrequencyHz``.  When ``PolarityCombined`` is true the phase is
+    the difference of the two encoding polarities, which doubles ``k``.
+
+    Parameters
+    ----------
+    meta : dict
+        Raw ``_MRE.json`` sidecar contents.
+
+    Returns
+    -------
+    float
+        Scale in micrometres per radian.
+
+    Raises
+    ------
+    ValueError
+        If a required field is missing.
+    """
+    from .wavefield import meg_encoding_efficiency, meg_waveform
+
+    meg = meta.get("MotionEncodingGradient")
+    if not isinstance(meg, dict):
+        raise ValueError("sidecar has no MotionEncodingGradient")
+    required = (
+        "AmplitudeMilliTeslaPerMeter",
+        "RampMicroseconds",
+        "Shape",
+        "RasterMicroseconds",
+        "NumberOfBlocks",
+    )
+    missing = [k for k in required if k not in meg]
+    if missing:
+        raise ValueError(f"MotionEncodingGradient is missing {', '.join(missing)}")
+    if "PolarityCombined" not in meta:
+        raise ValueError("sidecar has no PolarityCombined")
+    freq = float(meta["VibrationFrequencyHz"])
+    raster_s = float(meg["RasterMicroseconds"]) * 1e-6
+    _, gradient = meg_waveform(
+        float(meg.get("FrequencyHz", freq)),
+        float(meg["AmplitudeMilliTeslaPerMeter"]) * 1e-3,
+        float(meg["RampMicroseconds"]) * 1e-6,
+        raster_s=raster_s,
+        shape=meg["Shape"],
+        n_periods=int(meg.get("NumberOfPeriods", 1)),
+    )
+    repeats = float(meg["NumberOfBlocks"]) * (2.0 if meta["PolarityCombined"] else 1.0)
+    return 1e6 / meg_encoding_efficiency(gradient, raster_s, freq, repeats=repeats)
+
+
 def process_bids_mre(
     bids_root,
     sub,
@@ -198,8 +270,9 @@ def process_bids_mre(
     3. :func:`elphy.wavefield.unwrap_field` on the masked phase
        (``prelude``), NaNs set to ``0`` first.
     4. Offsets reversed when the sidecar's ``OffsetsReversed`` is true,
-       scaled by ``phase_scale`` or the sidecar's
-       ``PhaseToDisplacementScale`` (``disp``).
+       scaled to micrometres (``disp``): ``phase_scale`` if given, else
+       the sidecar's ``PhaseToDisplacementScale``, else
+       :func:`phase_scale_from_metadata`.
     5. :func:`elphy.wavefield.temporal_harmonic` (``fft(...)/(nj/2)``,
        2nd bin), reordered to X, Y, Z components.
     6. :func:`elphy.strain.oss_snr` (``oss_snr_filter.m``; see Notes).
@@ -241,11 +314,9 @@ def process_bids_mre(
         ``"um"``), i.e. the units of phase (rad) times
         ``PhaseToDisplacementScale``. Omitted when ``None`` (default).
     phase_scale : float, optional
-        Displacement per radian of phase, overriding the sidecar's
-        ``PhaseToDisplacementScale``. One of the two is required; compute
-        it from the motion-encoding gradient with
-        :func:`elphy.wavefield.meg_encoding_efficiency` (``1e6 / k`` for
-        micrometres per radian).
+        Displacement per radian of phase. Default: the sidecar's
+        ``PhaseToDisplacementScale`` (older runs), else computed from its
+        ``MotionEncodingGradient`` by :func:`phase_scale_from_metadata`.
 
     Returns
     -------
@@ -394,13 +465,22 @@ def process_bids_mre(
     if sorted(labels) != ["X", "Y", "Z"]:
         raise ValueError(f"EncodingDirectionLabels must be X, Y, Z in some order; got {labels}")
     reversed_offsets = bool(meta.get("OffsetsReversed", True))
-    if phase_scale is None:
-        phase_scale = meta.get("PhaseToDisplacementScale")
-    if phase_scale is None:
-        raise ValueError(
-            "No phase-to-displacement scale: the MRE sidecar has no "
-            "PhaseToDisplacementScale; pass phase_scale (see meg_encoding_efficiency)."
-        )
+    if phase_scale is not None:
+        scale_source = "phase_scale argument"
+    elif "PhaseToDisplacementScale" in meta:
+        phase_scale = meta["PhaseToDisplacementScale"]
+        scale_source = "PhaseToDisplacementScale in the MRE sidecar"
+    else:
+        try:
+            phase_scale = phase_scale_from_metadata(meta)
+        except ValueError as exc:
+            raise ValueError(
+                f"No phase-to-displacement scale: {exc}. Pass phase_scale, or write "
+                "MotionEncodingGradient and PolarityCombined to the MRE sidecar."
+            ) from exc
+        scale_source = "computed from MotionEncodingGradient (elphy.phase_scale_from_metadata)"
+        if displacement_units is None:
+            displacement_units = "um"
     scale = float(phase_scale)
     freq = data.frequency_hz
     vox = data.voxel_size_mm
@@ -477,6 +557,7 @@ def process_bids_mre(
             "EncodingDirectionLabels": labels,
             "OffsetsReversed": False,
             "PhaseToDisplacementScale": scale,
+            "PhaseToDisplacementScaleSource": scale_source,
             **common,
         },
         "MRE displacement per offset",
@@ -493,6 +574,7 @@ def process_bids_mre(
         "EncodingDirectionLabels": ["X", "Y", "Z"],
         "Harmonic": 1,
         "PhaseToDisplacementScale": scale,
+        "PhaseToDisplacementScaleSource": scale_source,
         "FieldOfViewMM": [nx * vox[0], ny * vox[1], nz * vox[2]],
         "NumberOfOffsets": n_off,
         "OSSSNR": snr,

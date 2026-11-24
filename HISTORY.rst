@@ -9,9 +9,11 @@ Unreleased
   phase-to-displacement) and MRE data I/O, including a loader for the
   Feng et al. 2025 public dataset.
 * ``process_bids_mre`` / ``elphy mre-process`` no longer fall back to
-  MATLAB's hard-coded 1.764 phase-to-displacement scale: the MRE sidecar's
-  ``PhaseToDisplacementScale`` or the new ``phase_scale`` / ``--phase-scale``
-  is required.
+  MATLAB's hard-coded 1.764 phase-to-displacement scale. The scale is
+  computed from the raw sidecar's ``MotionEncodingGradient`` and
+  ``PolarityCombined`` (``phase_scale_from_metadata``), or taken from
+  ``PhaseToDisplacementScale`` (older runs) or ``phase_scale`` /
+  ``--phase-scale``.
 * Add ``meg_waveform`` (sampled trapezoidal flow-compensated or bipolar MEG)
   and ``meg_encoding_efficiency`` (phase per metre of displacement for any
   sampled MEG waveform), the general form of ``mre_toolbox``'s

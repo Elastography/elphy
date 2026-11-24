@@ -9,7 +9,7 @@ from click.testing import CliRunner
 from elphy.cli import main
 from elphy.io import _mbmre_axes_to_nifti, load_bids_mre
 from elphy.mask import brain_mask, erode_inplane
-from elphy.pipeline import process_bids_mre
+from elphy.pipeline import phase_scale_from_metadata, process_bids_mre
 
 nib = pytest.importorskip("nibabel")
 
@@ -38,7 +38,7 @@ def _true_wavefield():
     )
 
 
-def _write_bids_run(root, noise=0.0, seed=0, scale=SCALE):
+def _write_bids_run(root, noise=0.0, seed=0, scale=SCALE, extra=None):
     """Write a run in the layout of proc_mbmre_lr_bids.m; return the true wavefield (XYZ)."""
     rng = np.random.default_rng(seed)
     obj = _phantom_mask()
@@ -75,6 +75,7 @@ def _write_bids_run(root, noise=0.0, seed=0, scale=SCALE):
     }
     if scale is None:
         del meta["PhaseToDisplacementScale"]
+    meta.update(extra or {})
     (mre / f"{STEM}_MRE.json").write_text(json.dumps(meta))
     return aff, np.stack([amp[..., LABELS.index(c)] for c in "XYZ"], axis=-1)
 
@@ -209,9 +210,10 @@ def test_process_bids_mre_outputs(tmp_path):
 
 
 def test_process_bids_mre_phase_scale(tmp_path):
-    # No scale in the sidecar and none passed: refuse rather than guess.
+    # No scale or MEG description in the sidecar and none passed: refuse
+    # rather than guess.
     _write_bids_run(tmp_path, scale=None)
-    with pytest.raises(ValueError, match="PhaseToDisplacementScale"):
+    with pytest.raises(ValueError, match="MotionEncodingGradient"):
         process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
 
     # An explicit scale wins over the sidecar's.
@@ -224,6 +226,50 @@ def test_process_bids_mre_phase_scale(tmp_path):
     np.testing.assert_allclose((re + 1j * im)[final], 2.5 * expected[final], atol=1e-4)
     meta = json.loads(_out(root, "desc-displacement_MRE.json").read_text())
     assert meta["PhaseToDisplacementScale"] == 2.5
+
+
+# CYCLE / MTSJMRSI: mre3Dmb, 50 Hz, flow-compensated 78 mT/m MEG with
+# 1500 us ramps, spin echo, polarity difference stored as the phase.
+MEG = {
+    "AmplitudeMilliTeslaPerMeter": 78,
+    "RampMicroseconds": 1500,
+    "Shape": "flow_compensated",
+    "RasterMicroseconds": 10,
+    "NumberOfBlocks": 2,
+}
+
+
+def test_phase_scale_from_metadata():
+    meta = {"VibrationFrequencyHz": 50, "MotionEncodingGradient": MEG, "PolarityCombined": True}
+    # calculate_efficiency.m gives 2.466866... um/rad per polarity with
+    # gamma = 42.58 MHz/T; elphy's gamma is 2.67513e8 rad/s/T.
+    expected = 2.466866412098665 / 2 * (42.58e6 * 2 * np.pi / 267.513e6)
+    assert phase_scale_from_metadata(meta) == pytest.approx(expected, rel=1e-12)
+    single = dict(meta, PolarityCombined=False)
+    assert phase_scale_from_metadata(single) == pytest.approx(2 * expected, rel=1e-12)
+    with pytest.raises(ValueError, match="RampMicroseconds"):
+        bad = {k: v for k, v in MEG.items() if k != "RampMicroseconds"}
+        phase_scale_from_metadata(dict(meta, MotionEncodingGradient=bad))
+    with pytest.raises(ValueError, match="PolarityCombined"):
+        phase_scale_from_metadata({"VibrationFrequencyHz": 50, "MotionEncodingGradient": MEG})
+
+
+def test_process_bids_mre_computes_scale_from_meg(tmp_path):
+    _, expected = _write_bids_run(
+        tmp_path, scale=None, extra={"MotionEncodingGradient": MEG, "PolarityCombined": True}
+    )
+    process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
+    meta = json.loads(_out(tmp_path, "desc-displacement_MRE.json").read_text())
+    k = phase_scale_from_metadata(
+        {"VibrationFrequencyHz": 50, "MotionEncodingGradient": MEG, "PolarityCombined": True}
+    )
+    assert meta["PhaseToDisplacementScale"] == pytest.approx(k)
+    assert "computed" in meta["PhaseToDisplacementScaleSource"]
+    assert meta["Units"] == "um"
+    final = np.asarray(nib.load(_out(tmp_path, "desc-final_mask.nii.gz")).dataobj) > 0
+    re = nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(tmp_path, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    np.testing.assert_allclose((re + 1j * im)[final], k * expected[final], atol=1e-4)
 
 
 def test_process_bids_mre_keeps_edited_mask(tmp_path):

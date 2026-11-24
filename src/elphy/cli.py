@@ -305,8 +305,8 @@ def nli2nifti(mat_path, prefix, out_dir, bids, like, space):
     "--phase-scale",
     type=float,
     default=None,
-    help="Displacement per radian (e.g. um/rad), overriding the sidecar's "
-    "PhaseToDisplacementScale; required when the sidecar has none.",
+    help="Displacement per radian (um/rad). Default: the sidecar's PhaseToDisplacementScale, "
+    "else computed from its MotionEncodingGradient and PolarityCombined.",
 )
 def mre_process(
     bids_root,

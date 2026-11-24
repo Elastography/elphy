@@ -66,7 +66,9 @@ from .strain import (
 from .wavefield import (
     combine_encodings,
     harmonic_to_offsets,
+    meg_encoding_efficiency,
     meg_sensitivity_muthupillai,
+    meg_waveform,
     phase_to_displacement,
     raw_phase_to_wavefield,
     temporal_harmonic,
@@ -82,6 +84,8 @@ __all__ = [
     "unwrap_field",
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
+    "meg_waveform",
+    "meg_encoding_efficiency",
     "temporal_harmonic",
     "harmonic_to_offsets",
     "raw_phase_to_wavefield",

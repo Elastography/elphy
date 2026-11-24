@@ -61,6 +61,9 @@ __all__ = [
     "unwrap_field",
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
+    "MEG_SHAPES",
+    "meg_waveform",
+    "meg_encoding_efficiency",
     "temporal_harmonic",
     "harmonic_to_offsets",
     "raw_phase_to_wavefield",
@@ -280,6 +283,151 @@ def meg_sensitivity_muthupillai(
         a phase (radians) by this to obtain displacement in metres.
     """
     return (2.0 * gyromagnetic_ratio * n_cycles * meg_period_s * gradient_T_per_m) / np.pi
+
+
+#: Lobe layouts supported by :func:`meg_waveform`, as
+#: ``(fraction of the MEG period, relative polarity)`` per lobe.
+MEG_SHAPES = {
+    # -G for a quarter period, +G (area of both outer lobes) for a half
+    # period, -G for a quarter period: zeroth and first moments are zero.
+    "flow_compensated": ((0.25, -1.0), (0.5, 1.0), (0.25, -1.0)),
+    # +G then -G, each a half period: zeroth moment zero only.
+    "bipolar": ((0.5, 1.0), (0.5, -1.0)),
+}
+
+
+def _raster_ceil(duration_s, raster_s):
+    # Round a duration up to whole raster steps, ignoring floating-point
+    # noise (0.005 / 1e-5 is 499.99999999999994, not 500).
+    return int(np.ceil(duration_s / raster_s - 1e-6))
+
+
+def meg_waveform(
+    meg_frequency_hz,
+    amplitude_T_per_m,
+    ramp_s,
+    raster_s=10e-6,
+    shape="flow_compensated",
+    n_periods=1,
+):
+    """Sampled trapezoidal motion-encoding gradient (MEG) waveform.
+
+    Each lobe fills its share of the MEG period (rounded up to the
+    gradient raster) with a linear ramp up, a flat top and a linear ramp
+    down.  The waveform covers a whole number of MEG periods.
+
+    For ``"flow_compensated"`` the middle lobe is scaled so that its area
+    equals the two outer lobes together, which makes the zeroth and first
+    moments of the symmetric waveform zero.  Its amplitude is therefore a
+    little below ``amplitude_T_per_m`` when the ramps are long.
+
+    Parameters
+    ----------
+    meg_frequency_hz : float
+        MEG frequency in Hz (one over the MEG period).  Equal to the
+        vibration frequency for a matched encoding; higher for fractional
+        encoding.
+    amplitude_T_per_m : float
+        Peak gradient amplitude in tesla per metre (``0.078`` for 78 mT/m).
+    ramp_s : float
+        Ramp time of each lobe in seconds (``1.5e-3`` for 1500 us).
+    raster_s : float, optional
+        Gradient raster time in seconds (default 10 microseconds).
+    shape : {"flow_compensated", "bipolar"}, optional
+        Lobe layout; see :data:`MEG_SHAPES`.
+    n_periods : int, optional
+        Number of MEG periods played back to back (default 1).
+
+    Returns
+    -------
+    t : numpy.ndarray
+        Sample times in seconds, ``raster_s`` apart, starting at 0.
+    gradient : numpy.ndarray
+        Gradient at each sample in tesla per metre.
+
+    Raises
+    ------
+    ValueError
+        If ``shape`` is unknown or a lobe is too short for its two ramps.
+    """
+    if shape not in MEG_SHAPES:
+        raise ValueError(f"shape must be one of {sorted(MEG_SHAPES)}; got {shape!r}")
+    period = 1.0 / meg_frequency_hz
+    n_ramp = int(np.floor(ramp_s / raster_s + 0.5))
+    ramp = np.linspace(0.0, 1.0, n_ramp)
+
+    lobes = []
+    for fraction, polarity in MEG_SHAPES[shape]:
+        n_flat = _raster_ceil(fraction * period - 2 * ramp_s, raster_s)
+        if n_flat < 0:
+            raise ValueError(
+                f"{ramp_s * 1e3:g} ms ramps do not fit a {fraction * period * 1e3:g} ms lobe"
+            )
+        unit = np.concatenate([ramp, np.ones(n_flat), ramp[::-1]])
+        # Area of the unit trapezoid, in raster steps x amplitude.
+        lobes.append([polarity, n_ramp + n_flat, unit])
+
+    if shape == "flow_compensated":
+        lobes[1][0] *= (lobes[0][1] + lobes[2][1]) / lobes[1][1]
+
+    one_period = np.concatenate([p * amplitude_T_per_m * unit for p, _, unit in lobes])
+    gradient = np.tile(one_period, int(n_periods))
+    t = np.arange(gradient.size) * raster_s
+    return t, gradient
+
+
+def meg_encoding_efficiency(
+    gradient_T_per_m,
+    raster_s,
+    vibration_frequency_hz,
+    repeats=1,
+    gyromagnetic_ratio=267.513e6,
+):
+    """Motion-encoding efficiency of a sampled MEG waveform.
+
+    Phase accrued per metre of sinusoidal displacement amplitude
+    (Equation 4 of https://pmc.ncbi.nlm.nih.gov/articles/PMC6585970/)::
+
+        k = repeats * gamma * | integral G(t) exp(i 2 pi f t) dt |
+
+    integrated with the trapezoidal rule over the samples.  The magnitude
+    does not depend on the vibration's starting phase, so the waveform's
+    time origin does not matter.
+
+    This is the general form of ``mre_toolbox/calculate_efficiency.m`` and
+    works for any sampled waveform, e.g. one from :func:`meg_waveform`.
+    Choices specific to an acquisition and reconstruction (waveform
+    shape, raster, spin echo, whether the phase is a polarity difference)
+    belong with that acquisition's configuration.
+
+    Parameters
+    ----------
+    gradient_T_per_m : array_like
+        Gradient samples in tesla per metre, ``raster_s`` apart.
+    raster_s : float
+        Sample spacing in seconds.
+    vibration_frequency_hz : float
+        Mechanical vibration frequency in Hz.
+    repeats : float, optional
+        Number of MEG blocks whose phase adds (default 1).  Use 2 for a
+        spin echo with the same MEG on each side of the refocusing pulse,
+        timed to the vibration.  If the phase being scaled is the
+        difference of positive and negative encodings, double it again.
+    gyromagnetic_ratio : float, optional
+        Proton gyromagnetic ratio in rad/s/T (default ``2.675e8``).
+
+    Returns
+    -------
+    float
+        Efficiency ``k`` in radians per metre of displacement.  Divide a
+        phase by it (:func:`phase_to_displacement`) for displacement in
+        metres; ``1e6 / k`` is the scale in micrometres per radian.
+    """
+    y = np.asarray(gradient_T_per_m, dtype=float) * np.exp(
+        2j * np.pi * vibration_frequency_hz * np.arange(np.size(gradient_T_per_m)) * raster_s
+    )
+    integral = raster_s * (y.sum() - 0.5 * (y[0] + y[-1]))
+    return float(repeats * gyromagnetic_ratio * np.abs(integral))
 
 
 def temporal_harmonic(field, offset_axis=3, harmonic=1, flip=False):

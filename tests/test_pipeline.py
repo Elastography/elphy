@@ -146,6 +146,28 @@ def test_brain_mask_finds_phantom(method):
     assert dice > 0.95
 
 
+@pytest.mark.parametrize("method", ["otsu", "median_otsu"])
+def test_brain_mask_fills_dark_interior(method):
+    # A dark tube through every slice, like iron-rich pallidum in an MRE
+    # magnitude image: open at the top and bottom slice, so only the
+    # slice-wise fill closes it.
+    kwargs = {}
+    if method == "median_otsu":
+        pytest.importorskip("dipy")
+        # finalize_mask=False: dipy's own clean-up closes a tube this small,
+        # though it left 17.5 mL of such holes in a real 192x192x96 run.
+        kwargs = {"median_radius": 1, "numpass": 1, "finalize_mask": False}
+    rng = np.random.default_rng(2)
+    obj = _phantom_mask()
+    x, y, _ = np.meshgrid(*(np.arange(n) for n in SHAPE), indexing="ij")
+    tube = ((x - 11.5) ** 2 + (y - 10.5) ** 2 <= 2.5**2) & obj
+    mag = np.where(obj & ~tube, 1000.0, 20.0) + rng.normal(0, 5.0, SHAPE)
+    filled = brain_mask(mag, method=method, **kwargs)
+    assert filled[tube].all()
+    unfilled = brain_mask(mag, method=method, fill_holes=False, **kwargs)
+    assert unfilled[tube].mean() < 0.5
+
+
 def test_brain_mask_rejects_unknown_method():
     with pytest.raises(ValueError, match="method"):
         brain_mask(np.ones((4, 4, 4)), method="bet2")

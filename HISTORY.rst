@@ -8,6 +8,10 @@ Unreleased
 * Add wavefield core (polarity combination, phase unwrapping, Muthupillai
   phase-to-displacement) and MRE data I/O, including a loader for the
   Feng et al. 2025 public dataset.
+* ``brain_mask(method="median_otsu")`` (the default) now fills holes in 3-D
+  and slice by slice, as the ``otsu`` method already did (``fill_holes``,
+  default true). Without it, dark iron-rich deep grey matter dropped out of
+  the mask (89% of pallidum and 30% of putamen in a test subject).
 * ``process_bids_mre`` / ``elphy mre-process`` no longer fall back to
   MATLAB's hard-coded 1.764 phase-to-displacement scale. The scale is
   computed from the raw sidecar's ``MotionEncodingGradient`` and

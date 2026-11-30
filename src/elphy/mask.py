@@ -35,7 +35,24 @@ def _largest_component(mask):
     return labels == (int(np.argmax(sizes)) + 1)
 
 
-def _mask_median_otsu(magnitude, median_radius=2, numpass=2, dilate=None, finalize_mask=True):
+def _fill_holes(mask):
+    """Fill enclosed holes in 3-D and then slice by slice.
+
+    Slice-wise as well as in 3-D: ventricles and sulci open to the
+    top/bottom slice, and dark deep grey matter (iron-rich pallidum and
+    putamen) whose hole runs through several slices, are not enclosed in 3-D.
+    """
+    from scipy import ndimage
+
+    mask = ndimage.binary_fill_holes(mask)
+    for k in range(mask.shape[2]):
+        mask[:, :, k] = ndimage.binary_fill_holes(mask[:, :, k])
+    return mask
+
+
+def _mask_median_otsu(
+    magnitude, median_radius=2, numpass=2, dilate=None, finalize_mask=True, fill_holes=True
+):
     from dipy.segment.mask import median_otsu
 
     _, mask = median_otsu(
@@ -45,21 +62,19 @@ def _mask_median_otsu(magnitude, median_radius=2, numpass=2, dilate=None, finali
         dilate=dilate,
         finalize_mask=finalize_mask,
     )
-    return np.asarray(mask, dtype=bool)
+    mask = np.asarray(mask, dtype=bool)
+    if fill_holes:
+        mask = _fill_holes(mask)
+    return mask
 
 
 def _mask_otsu(magnitude, fill_holes=True):
-    from scipy import ndimage
     from skimage.filters import threshold_otsu
 
     mask = magnitude > threshold_otsu(magnitude)
     mask = _largest_component(mask)
     if fill_holes:
-        # Slice-wise as well as in 3-D: ventricles and sulci open to the
-        # top/bottom slice are not enclosed in 3-D.
-        mask = ndimage.binary_fill_holes(mask)
-        for k in range(mask.shape[2]):
-            mask[:, :, k] = ndimage.binary_fill_holes(mask[:, :, k])
+        mask = _fill_holes(mask)
     return mask
 
 
@@ -87,7 +102,10 @@ def brain_mask(magnitude, method="median_otsu", **kwargs):
         images that resemble MRE magnitude images; requires ``dipy``
         (``pip install elphy[mask]``). Keyword defaults are
         ``median_radius=2`` (suited to ~2-3 mm voxels; dipy's own default
-        is 4), ``numpass=2``, ``dilate=None``, ``finalize_mask=True``.
+        is 4), ``numpass=2``, ``dilate=None``, ``finalize_mask=True``,
+        ``fill_holes=True``. Holes are filled in 3-D and slice by slice, as
+        ``bet2`` masks have none: without it, dark iron-rich deep grey
+        matter (pallidum, putamen) drops out of the mask.
         ``"otsu"`` is a dependency-free fallback: an Otsu threshold, the
         largest connected component, and hole filling (``fill_holes``).
         ``"nnunet"`` predicts the mask with a pre-trained nnU-Net model

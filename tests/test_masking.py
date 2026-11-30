@@ -395,6 +395,20 @@ def test_brain_mask_nnunet_method(stub_nnunet, models_root):
         brain_mask(vol, method="nnunet")
 
 
+def test_brain_mask_nnunet_fills_holes(stub_nnunet, models_root):
+    # The stub predicts vol > 0; a dark interior (e.g. thalamus at 7 T) is a hole.
+    from elphy.mask import brain_mask
+
+    vol = np.zeros((9, 9, 7))
+    vol[1:8, 1:8, 1:6] = 1.0
+    vol[3:6, 3:6, 2:5] = 0.0
+    mask = brain_mask(vol, method="nnunet", voxel_size=(1.0, 1.0, 1.0))
+    assert mask[4, 4, 3]
+    assert mask.sum() == 7 * 7 * 5
+    raw = brain_mask(vol, method="nnunet", voxel_size=(1.0, 1.0, 1.0), fill_holes=False)
+    assert not raw[4, 4, 3]
+
+
 def test_process_bids_mre_nnunet_mask(stub_nnunet, models_root, tmp_path):
     from elphy.pipeline import process_bids_mre
 

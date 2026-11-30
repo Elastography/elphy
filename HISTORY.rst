@@ -17,6 +17,10 @@ Unreleased
   and slice by slice, as the ``otsu`` method already did (``fill_holes``,
   default true). Without it, dark iron-rich deep grey matter dropped out of
   the mask (89% of pallidum and 30% of putamen in a test subject).
+* ``brain_mask(method="nnunet")`` (and ``elphy mre-process --mask-method
+  nnunet``) fills holes the same way (``fill_holes``, default true). On 7 T
+  references the predicted mask could leave out the dark thalamus (about half
+  of it in a test subject). ``elphy mask`` still writes the raw prediction.
 * ``process_bids_mre`` / ``elphy mre-process`` no longer fall back to
   MATLAB's hard-coded 1.764 phase-to-displacement scale. The scale is
   computed from the raw sidecar's ``MotionEncodingGradient`` and

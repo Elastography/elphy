@@ -78,12 +78,15 @@ def _mask_otsu(magnitude, fill_holes=True):
     return mask
 
 
-def _mask_nnunet(magnitude, voxel_size=None, model="brain-magnitude", **kwargs):
+def _mask_nnunet(magnitude, voxel_size=None, model="brain-magnitude", fill_holes=True, **kwargs):
     from .masking import predict_mask
 
     if voxel_size is None:
         raise ValueError('method "nnunet" needs voxel_size=(dx, dy, dz) in mm')
-    return predict_mask(magnitude, voxel_size, model=model, **kwargs)
+    mask = np.asarray(predict_mask(magnitude, voxel_size, model=model, **kwargs), dtype=bool)
+    if fill_holes:
+        mask = _fill_holes(mask)
+    return mask
 
 
 def brain_mask(magnitude, method="median_otsu", **kwargs):
@@ -112,8 +115,10 @@ def brain_mask(magnitude, method="median_otsu", **kwargs):
         (:func:`elphy.masking.predict_mask`); requires ``torch`` and
         ``nnunetv2`` (``pip install elphy[nnunet]``) and the keyword
         ``voxel_size=(dx, dy, dz)`` in mm. ``model`` (default
-        ``"brain-magnitude"``) and the :class:`elphy.masking.BrainMasker`
-        keywords (``model_dir``, ``device``, ``folds``, ...) are accepted.
+        ``"brain-magnitude"``), ``fill_holes`` (default True, as above: at
+        7 T the dark thalamus can be left out of the predicted mask) and the
+        :class:`elphy.masking.BrainMasker` keywords (``model_dir``,
+        ``device``, ``folds``, ...) are accepted.
     **kwargs
         Passed to the selected method.
 

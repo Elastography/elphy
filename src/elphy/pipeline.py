@@ -29,6 +29,7 @@ MATLAB                                      Derivative
 ``Xmotion``/``Ymotion``/``Zmotion``         ``<stem>_part-real_space-MRE_desc-wavefield_MRE``,
 (``mbmre_for_inversion.mat``)               ``<stem>_part-imag_space-MRE_desc-wavefield_MRE``
 ``mreParams`` (FOV, freq, ``oss_snr``)      the ``_desc-wavefield_MRE`` JSON sidecars
+``oss_snr_filter.m`` SNR map                ``<stem>_space-MRE_desc-osssnr_MRE``
 ==========================================  =================================================
 
 ``mre_mag.nii`` (``t2stack`` repeated once per volume, an input to
@@ -183,7 +184,7 @@ def _load_mask(path, shape, affine):
 
 
 def _oss_snr_mbmre_frame(unwrapped, mask, labels, voxel_size_mm):
-    """OSS-SNR of the unwrapped phase in ``oss_snr_filter.m``'s frame.
+    """OSS-SNR and per-voxel map of the unwrapped phase in ``oss_snr_filter.m``'s frame.
 
     ``proc_mbmre_2.m`` computes the OSS-SNR on the unwrapped phase in
     MATLAB's raw array order, with ``convdata.m`` placing the X, Y, Z
@@ -191,18 +192,27 @@ def _oss_snr_mbmre_frame(unwrapped, mask, labels, voxel_size_mm):
     inverse, so it maps the data back to that frame; X/Y/Z components are
     then aligned with the strain derivatives as in MATLAB. The ratio is
     unchanged by the phase-to-displacement scale and the offset flip.
+
+    As in ``oss_snr_filter.m``, each offset volume's spatial mean within
+    the mask is removed first, so uniform per-volume phase offsets (from
+    unwrapping or bulk motion) do not count as noise. Returns the scalar
+    OSS-SNR and the per-voxel map in the NIfTI frame of ``unwrapped``.
     """
     from .io import _mbmre_axes_to_nifti
     from .strain import motion_noise_amplitude, oss_snr
-    from .wavefield import temporal_harmonic
+    from .wavefield import remove_volume_mean, temporal_harmonic
 
     order = [labels.index(c) for c in ("X", "Y", "Z")]
-    offsets = _mbmre_axes_to_nifti(np.take(unwrapped, order, axis=4))
+    centred = remove_volume_mean(np.take(unwrapped, order, axis=4), mask)
+    offsets = _mbmre_axes_to_nifti(centred)
     m = _mbmre_axes_to_nifti(mask)
     amp = temporal_harmonic(offsets, offset_axis=3)
     noise = motion_noise_amplitude(offsets, amp, offset_axis=3)
     dx, dy, dz = voxel_size_mm
-    return oss_snr(amp, noise, (dy, dx, dz), mask=m, direction_axis=3)
+    snr, snr_map = oss_snr(
+        amp, noise, (dy, dx, dz), mask=m, direction_axis=3, return_distribution=True
+    )
+    return float(snr), _mbmre_axes_to_nifti(snr_map)
 
 
 def phase_scale_from_metadata(meta):
@@ -277,6 +287,7 @@ def process_bids_mre(
     overwrite=False,
     displacement_units=None,
     phase_scale=None,
+    remove_mean=False,
 ):
     """Mask, unwrap, and build the displacement wavefield for one BIDS MRE run.
 
@@ -290,7 +301,10 @@ def process_bids_mre(
     2. ``desc-final_mask``: seeded from the eroded mask, or the existing
        (possibly hand-edited) file.
     3. :func:`elphy.wavefield.unwrap_field` on the masked phase
-       (``prelude``), NaNs set to ``0`` first.
+       (``prelude``), NaNs set to ``0`` first, then
+       :func:`elphy.wavefield.correct_offset_wraps` to put all offsets of
+       a direction on one ``2*pi`` branch (optionally
+       :func:`elphy.wavefield.remove_volume_mean`; see ``remove_mean``).
     4. Offsets reversed when the sidecar's ``OffsetsReversed`` is true,
        scaled to micrometres (``disp``): ``phase_scale`` if given, else
        the sidecar's ``PhaseToDisplacementScale``, else
@@ -335,6 +349,12 @@ def process_bids_mre(
         ``Units`` written to the displacement and wavefield sidecars (e.g.
         ``"um"``), i.e. the units of phase (rad) times
         ``PhaseToDisplacementScale``. Omitted when ``None`` (default).
+    remove_mean : bool, optional
+        Also subtract each offset volume's spatial mean within the mask
+        from the unwrapped phase before the displacement and wavefield
+        (as ``oss_snr_filter.m`` does for the OSS-SNR). This removes
+        non-``2*pi`` uniform offsets too, but also any real bulk motion.
+        Default ``False``: only whole ``2*pi`` cycles are corrected.
     phase_scale : float, optional
         Displacement per radian of phase. Default: the sidecar's
         ``PhaseToDisplacementScale`` (older runs), else computed from its
@@ -350,10 +370,12 @@ def process_bids_mre(
     -----
     The OSS-SNR follows McGarry et al. (2011) via
     :func:`elphy.strain.oss_snr`, computed in the MATLAB array frame used
-    by ``oss_snr_filter.m``. It omits that script's per-volume spatial-mean
-    removal and its empirical ``1.35`` (and ``1/sqrt(2.5)`` for 4 offsets)
-    factors, and fixes ``OSS_noise.m``'s z-derivative indexing, so values
-    differ from historical ``mreParams.oss_snr``.
+    by ``oss_snr_filter.m``, after that script's per-volume spatial-mean
+    removal. It omits the script's pre-filtering (``Strain_SNR``) and
+    empirical ``1.35`` (and ``1/sqrt(2.5)`` for 4 offsets) factors, and
+    fixes ``OSS_noise.m``'s z-derivative indexing, so values are not on
+    the historical ``mreParams.oss_snr`` scale (they run about 2.5-4 times
+    higher). The per-voxel map is written as ``desc-osssnr_MRE``.
 
     The wavefield components are the encoded X/Y/Z motions as stored, with
     no sign change for the axis flips of the NIfTI convention, matching
@@ -361,7 +383,12 @@ def process_bids_mre(
     """
     from .io import load_bids_mre
     from .mask import brain_mask, erode_inplane
-    from .wavefield import temporal_harmonic, unwrap_field
+    from .wavefield import (
+        correct_offset_wraps,
+        remove_volume_mean,
+        temporal_harmonic,
+        unwrap_field,
+    )
 
     data = load_bids_mre(bids_root, sub, ses, run)
     deriv_root = os.path.join(data.bids_root, "derivatives", pipeline_name)
@@ -381,6 +408,7 @@ def process_bids_mre(
             "desc-displacement_MRE",
             "part-real_desc-wavefield_MRE",
             "part-imag_desc-wavefield_MRE",
+            "desc-osssnr_MRE",
         ]
     existing = [w.path(e) for e in planned if os.path.exists(w.path(e))]
     if existing and not overwrite:
@@ -544,7 +572,15 @@ def process_bids_mre(
         "masked wrapped MRE phase (rad)",
     )
 
-    unwrapped = unwrap_field(phase, mask=final)
+    unwrapped, cycles = correct_offset_wraps(unwrap_field(phase, mask=final), final)
+    if remove_mean:
+        unwrapped = remove_volume_mean(unwrapped, final)
+    offset_correction = {
+        "OffsetWrapCorrection": "Whole 2*pi cycles removed per offset volume so each "
+        "direction's offsets share one branch (elphy.wavefield.correct_offset_wraps).",
+        "OffsetWrapCycles": cycles.tolist(),
+        "VolumeMeanRemoved": bool(remove_mean),
+    }
     unwrapped_path = w.save(
         "part-phase_desc-unwrapped_MRE",
         unwrapped,
@@ -559,6 +595,7 @@ def process_bids_mre(
             "OffsetsReversed": reversed_offsets,
             "UnwrappingMethod": "skimage.restoration.unwrap_phase (3-D, masked) "
             "via elphy.wavefield.unwrap_field",
+            **offset_correction,
             **common,
         },
         "unwrapped MRE phase (rad)",
@@ -588,7 +625,28 @@ def process_bids_mre(
     harmonic = temporal_harmonic(disp, offset_axis=3)
     xyz = [labels.index(c) for c in ("X", "Y", "Z")]
     wave = np.take(harmonic, xyz, axis=3) * final[:, :, :, None]
-    snr = float(_oss_snr_mbmre_frame(unwrapped, final, labels, vox))
+    snr, snr_map = _oss_snr_mbmre_frame(unwrapped, final, labels, vox)
+    oss_method = (
+        "elphy.strain.oss_snr (McGarry et al. 2011) on the unwrapped phase in "
+        "oss_snr_filter.m's MATLAB array frame, with that script's per-volume "
+        "spatial-mean removal but without its pre-filtering and empirical 1.35 "
+        "(1/sqrt(2.5) for 4 offsets) factors, so not on the scale of historical "
+        "mreParams.oss_snr."
+    )
+    w.save(
+        "desc-osssnr_MRE",
+        snr_map,
+        np.float32,
+        {
+            "Description": "Per-voxel octahedral shear strain SNR (signal OSS / "
+            "propagated noise OSS); zero outside the mask interior.",
+            "Sources": [w.uri(unwrapped_path), final_uri],
+            "OSSSNR": snr,
+            "OSSSNRMethod": oss_method,
+            **common,
+        },
+        "MRE OSS-SNR map",
+    )
     wave_meta = {
         "Sources": [w.uri(unwrapped_path), final_uri],
         **unit,
@@ -600,10 +658,8 @@ def process_bids_mre(
         "FieldOfViewMM": [nx * vox[0], ny * vox[1], nz * vox[2]],
         "NumberOfOffsets": n_off,
         "OSSSNR": snr,
-        "OSSSNRMethod": "elphy.strain.oss_snr (McGarry et al. 2011) on the unwrapped "
-        "phase in oss_snr_filter.m's MATLAB array frame; without that script's "
-        "spatial-mean removal and empirical 1.35 (1/sqrt(2.5) for 4 offsets) "
-        "factors, so not identical to historical mreParams.oss_snr.",
+        "OSSSNRMethod": oss_method,
+        **offset_correction,
         "AxisConvention": "Components are the encoded X/Y/Z motions as stored "
         "(Xmotion/Ymotion/Zmotion of mbmre_for_inversion.mat), not sign-adjusted "
         "for the axis flips of the NIfTI orientation.",

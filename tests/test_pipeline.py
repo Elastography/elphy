@@ -197,6 +197,7 @@ def test_process_bids_mre_outputs(tmp_path):
         "space-MRE_desc-displacement_MRE",
         "part-real_space-MRE_desc-wavefield_MRE",
         "part-imag_space-MRE_desc-wavefield_MRE",
+        "space-MRE_desc-osssnr_MRE",
     ]
     for name in names:
         nii, js = _out(tmp_path, f"{name}.nii.gz"), _out(tmp_path, f"{name}.json")
@@ -234,6 +235,10 @@ def test_process_bids_mre_outputs(tmp_path):
     assert meta["VibrationFrequencyHz"] == 50.0
     assert meta["FieldOfViewMM"] == pytest.approx([s * v for s, v in zip(SHAPE, VOX)])
     assert np.isfinite(meta["OSSSNR"]) and meta["OSSSNR"] > 0
+    assert meta["VolumeMeanRemoved"] is False
+    assert np.array(meta["OffsetWrapCycles"]).shape == (N_OFF, 3)
+    snr_map = nib.load(_out(tmp_path, "space-MRE_desc-osssnr_MRE.nii.gz")).get_fdata()
+    assert snr_map.shape == SHAPE and np.all(snr_map[~final] == 0) and snr_map.max() > 0
     assert "Units" not in meta
     assert (
         meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_space-MRE_desc-final_mask.nii.gz"

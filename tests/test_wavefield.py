@@ -195,6 +195,46 @@ def test_unwrap_mask_zeroes_outside():
     assert np.all(out[~mask] == 0.0)
 
 
+def _wave_offsets(n_off=4, k=(0, 1, 0, -2), bulk=0.0):
+    # [x, y, z, offset, direction]: a travelling wave plus per-volume 2*pi steps.
+    x = np.arange(12)[:, None, None]
+    t = 2 * np.pi * np.arange(n_off) / n_off
+    vols = [
+        0.8 * np.cos(2 * np.pi * x / 6 - ti) + bulk * np.cos(ti) + 2 * np.pi * ki
+        for ti, ki in zip(t, k, strict=True)
+    ]
+    field = np.stack([np.broadcast_to(v, (12, 5, 4)) for v in vols], axis=3)
+    return np.repeat(field[..., None], 3, axis=4)
+
+
+def test_correct_offset_wraps_removes_whole_cycles_only():
+    mask = np.ones((12, 5, 4), bool)
+    mask[0] = False
+    jumped = _wave_offsets(k=(0, 1, 0, -2), bulk=0.5)
+    clean = _wave_offsets(k=(0, 0, 0, 0), bulk=0.5)
+    out, cycles = wf.correct_offset_wraps(jumped, mask)
+    assert cycles.shape == (4, 3)
+    np.testing.assert_array_equal(cycles[:, 0], [0, 1, 0, -2])
+    # The bulk motion (0.5 rad, below pi) is kept; only the steps go.
+    np.testing.assert_allclose(out[mask], clean[mask], atol=1e-12)
+    assert np.all(out[~mask] == 0)
+    # Already consistent data are left alone.
+    again, k2 = wf.correct_offset_wraps(out, mask)
+    assert not k2.any()
+    np.testing.assert_allclose(again, out)
+
+
+def test_remove_volume_mean_zeroes_each_volume_mean():
+    mask = np.ones((12, 5, 4), bool)
+    mask[:2] = False
+    field = _wave_offsets(k=(0, 1, 0, -2), bulk=0.5)
+    out = wf.remove_volume_mean(field, mask)
+    np.testing.assert_allclose(out[mask].mean(axis=0), 0, atol=1e-12)
+    assert np.all(out[~mask] == 0)
+    with pytest.raises(ValueError, match="mask shape"):
+        wf.remove_volume_mean(field, mask[:-1])
+
+
 def test_raw_phase_to_wavefield_pipeline():
     phase, motion, _ = _synthetic_acquisition(motion_amp=0.15)
     # No unwrap needed (small motion); no sensitivity -> stays in radians.

@@ -21,6 +21,19 @@ Unreleased
   nnunet``) fills holes the same way (``fill_holes``, default true). On 7 T
   references the predicted mask could leave out the dark thalamus (about half
   of it in a test subject). ``elphy mask`` still writes the raw prediction.
+* ``process_bids_mre`` / ``elphy mre-process`` put every offset of an
+  encoding direction on one ``2*pi`` branch after spatial unwrapping
+  (``wavefield.correct_offset_wraps``). Unwrapping picks its constant per
+  volume, and a whole-cycle step between offsets became a spatially uniform
+  harmonic motion in the wavefield (as large as the median wave amplitude in
+  test subjects). The removed cycles are listed in the sidecars
+  (``OffsetWrapCycles``). ``remove_mean`` / ``--remove-mean`` also subtracts
+  each volume's mean phase (``wavefield.remove_volume_mean``), which removes
+  real bulk motion too and is off by default.
+* The OSS-SNR now removes each offset volume's spatial mean first, as
+  ``oss_snr_filter.m`` does, and its per-voxel map is written as
+  ``<stem>_space-MRE_desc-osssnr_MRE``. Values are still not on the scale of
+  historical ``mreParams.oss_snr`` (no pre-filtering or empirical factors).
 * ``process_bids_mre`` / ``elphy mre-process`` no longer fall back to
   MATLAB's hard-coded 1.764 phase-to-displacement scale. The scale is
   computed from the raw sidecar's ``MotionEncodingGradient`` and

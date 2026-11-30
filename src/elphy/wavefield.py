@@ -59,6 +59,8 @@ __all__ = [
     "wrap_to_pi",
     "combine_encodings",
     "unwrap_field",
+    "correct_offset_wraps",
+    "remove_volume_mean",
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
     "MEG_SHAPES",
@@ -209,6 +211,75 @@ def unwrap_field(phase, mask=None, spatial_axes=(0, 1, 2)):
             filled = np.where(mask, np.ma.getdata(uw), 0.0)
             out[(Ellipsis,) + idx] = filled
     return out
+
+
+def correct_offset_wraps(unwrapped, mask, offset_axis=3):
+    """Put every offset volume of an unwrapped field on a common 2*pi branch.
+
+    Spatial unwrapping (:func:`unwrap_field`, FSL ``prelude``) fixes each
+    3-D volume only up to an additive multiple of ``2*pi``, chosen
+    independently per volume. Across the offsets of one encoding direction
+    such a jump is a spatially uniform step in time: after the temporal
+    Fourier transform it becomes a uniform harmonic motion with no strain,
+    which inflates the OSS-SNR noise term and is not a solution of the
+    Navier equation.
+
+    For each series along ``offset_axis`` (one per encoding direction, and
+    any further trailing axes) the mean phase within ``mask`` is computed
+    per volume, and ``2*pi*k`` with ``k = round((mean - median(mean)) /
+    2*pi)`` is subtracted inside the mask. Only whole cycles are removed,
+    so real bulk motion (the remaining per-volume mean) is kept; this
+    assumes that motion stays below ``pi`` rad.
+
+    Parameters
+    ----------
+    unwrapped : array_like
+        Unwrapped phase ``[x, y, z, offset, ...]`` in radians.
+    mask : array_like of bool
+        Spatial mask ``[x, y, z]`` used for unwrapping.
+    offset_axis : int, optional
+        Axis of the phase offsets (default 3).
+
+    Returns
+    -------
+    corrected : numpy.ndarray
+        ``unwrapped`` with whole cycles removed per volume (zero outside
+        ``mask``).
+    cycles : numpy.ndarray of int
+        The removed ``k`` per volume, shape ``unwrapped.shape[3:]`` with
+        the offset axis first.
+    """
+    u = np.moveaxis(np.asarray(unwrapped, dtype=float), offset_axis, 3)
+    m = np.asarray(mask, dtype=bool)
+    if m.shape != u.shape[:3]:
+        raise ValueError(f"mask shape {m.shape} does not match spatial shape {u.shape[:3]}")
+    if not m.any():
+        return np.moveaxis(u.copy(), 3, offset_axis), np.zeros(u.shape[3:], dtype=int)
+    means = u[m].mean(axis=0)  # [offset, ...]
+    k = np.rint((means - np.median(means, axis=0, keepdims=True)) / (2 * np.pi)).astype(int)
+    out = np.where(m[(...,) + (None,) * (u.ndim - 3)], u - 2 * np.pi * k, 0.0)
+    return np.moveaxis(out, 3, offset_axis), k
+
+
+def remove_volume_mean(unwrapped, mask, offset_axis=3):
+    """Subtract each volume's spatial mean within ``mask``.
+
+    The per-volume mean removal of ``oss_snr_filter.m`` (``tmp3(1)=0`` on
+    each offset volume). It removes uniform phase offsets of any size,
+    including real bulk (rigid-body) motion.
+
+    Returns the field with the mean removed inside ``mask`` and zero
+    outside, in the input's axis order.
+    """
+    u = np.moveaxis(np.asarray(unwrapped, dtype=float), offset_axis, 3)
+    m = np.asarray(mask, dtype=bool)
+    if m.shape != u.shape[:3]:
+        raise ValueError(f"mask shape {m.shape} does not match spatial shape {u.shape[:3]}")
+    if not m.any():
+        return np.moveaxis(u.copy(), 3, offset_axis)
+    means = u[m].mean(axis=0)
+    out = np.where(m[(...,) + (None,) * (u.ndim - 3)], u - means, 0.0)
+    return np.moveaxis(out, 3, offset_axis)
 
 
 def phase_to_displacement(phase, meg_sensitivity):

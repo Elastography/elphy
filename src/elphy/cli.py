@@ -308,6 +308,12 @@ def nli2nifti(mat_path, prefix, out_dir, bids, like, space):
     help="Displacement per radian (um/rad). Default: the sidecar's PhaseToDisplacementScale, "
     "else computed from its MotionEncodingGradient and PolarityCombined.",
 )
+@click.option(
+    "--remove-mean",
+    is_flag=True,
+    help="Subtract each offset volume's mean phase in the mask before the displacement "
+    "(also removes real bulk motion). Default: only whole 2*pi cycles are corrected.",
+)
 def mre_process(
     bids_root,
     sub,
@@ -326,6 +332,7 @@ def mre_process(
     pipeline_name,
     displacement_units,
     phase_scale,
+    remove_mean,
 ):
     """Mask, unwrap, and build the displacement wavefield for a BIDS MRE run.
 
@@ -365,6 +372,7 @@ def mre_process(
             overwrite=overwrite,
             displacement_units=displacement_units,
             phase_scale=phase_scale,
+            remove_mean=remove_mean,
         )
     except ImportError as exc:
         extra = "nnunet" if mask_method == "nnunet" else "mask"

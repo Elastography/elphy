@@ -15,19 +15,19 @@ MATLAB                                      Derivative
 ==========================================  =================================================
 ``mre_raw.nii``, ``imgraw_mbmre.mat``       raw ``<stem>_part-phase_MRE`` / ``_part-mag_MRE``
 ``t2stack.nii``, ``t2stack*.mat``           raw ``<stem>_MREref``
-``t2bet_mask`` / ``t2mask.nii`` (bet2)      ``<stem>_desc-brain_mask``
-``t2bet.nii`` (bet2 brain image)            ``<stem>_desc-brain_MREref``
-``t2mask_erode.nii``, ``t2mask_bet.mat``    ``<stem>_desc-eroded_mask``
-``maskx.nii`` (ITK-SNAP-editable),          ``<stem>_desc-final_mask``
+``t2bet_mask`` / ``t2mask.nii`` (bet2)      ``<stem>_space-MRE_desc-brain_mask``
+``t2bet.nii`` (bet2 brain image)            ``<stem>_space-MRE_desc-brain_MREref``
+``t2mask_erode.nii``, ``t2mask_bet.mat``    ``<stem>_space-MRE_desc-eroded_mask``
+``maskx.nii`` (ITK-SNAP-editable),          ``<stem>_space-MRE_desc-final_mask``
 ``t2mask_final.mat``, ``mre_mask.nii``
-``maskx_prev.nii``                          ``<stem>_desc-finalprev_mask``
-``t2mask.nii`` (``t2stack .* maskx``)       ``<stem>_desc-masked_MREref``
-``mre_phs.nii`` (masked wrapped phase)      ``<stem>_part-phase_desc-masked_MRE``
-``mre_output.nii``,                         ``<stem>_part-phase_desc-unwrapped_MRE``
+``maskx_prev.nii``                          ``<stem>_space-MRE_desc-finalprev_mask``
+``t2mask.nii`` (``t2stack .* maskx``)       ``<stem>_space-MRE_desc-masked_MREref``
+``mre_phs.nii`` (masked wrapped phase)      ``<stem>_part-phase_space-MRE_desc-masked_MRE``
+``mre_output.nii``,                         ``<stem>_part-phase_space-MRE_desc-unwrapped_MRE``
 ``mreimages_unwrap.mat``
-``disp.mat``                                ``<stem>_desc-displacement_MRE``
-``Xmotion``/``Ymotion``/``Zmotion``         ``<stem>_part-real_desc-wavefield_MRE``,
-(``mbmre_for_inversion.mat``)               ``<stem>_part-imag_desc-wavefield_MRE``
+``disp.mat``                                ``<stem>_space-MRE_desc-displacement_MRE``
+``Xmotion``/``Ymotion``/``Zmotion``         ``<stem>_part-real_space-MRE_desc-wavefield_MRE``,
+(``mbmre_for_inversion.mat``)               ``<stem>_part-imag_space-MRE_desc-wavefield_MRE``
 ``mreParams`` (FOV, freq, ``oss_snr``)      the ``_desc-wavefield_MRE`` JSON sidecars
 ==========================================  =================================================
 
@@ -112,6 +112,27 @@ def _ensure_derivative_dataset(deriv_root, pipeline_name):
             f.write(line + "\n")
 
 
+#: ``space-`` label of the derivative names: the MRE acquisition's own grid.
+SPACE = "MRE"
+
+
+def derivative_name(stem, entities_suffix, space=SPACE):
+    """BIDS name of a derivative of ``stem`` (without extension).
+
+    ``entities_suffix`` lists the derivative's own entities and its suffix,
+    e.g. ``"part-phase_desc-unwrapped_MRE"``. A ``space-`` entity is added and
+    the entities are put in BIDS order, ``part`` before ``space`` before
+    ``desc``, as in elphy's ``mbmre2nifti``/``nli2nifti --bids`` names::
+
+        sub-01_ses-A_run-1_part-phase_space-MRE_desc-unwrapped_MRE
+    """
+    *entities, suffix = entities_suffix.split("_")
+    order = {"part": 0, "space": 1, "desc": 2}
+    ents = [e for e in entities if not e.startswith("space-")] + [f"space-{space}"]
+    ents.sort(key=lambda e: order.get(e.split("-", 1)[0], -1))
+    return "_".join([stem, *ents, suffix])
+
+
 class _Writer:
     """Writes NIfTI + JSON pairs that share the source run's affine/header."""
 
@@ -122,7 +143,8 @@ class _Writer:
         self.written = []
 
     def path(self, entities_suffix):
-        return os.path.join(self.out_dir, f"{self.data.stem}_{entities_suffix}.nii.gz")
+        name = derivative_name(self.data.stem, entities_suffix)
+        return os.path.join(self.out_dir, name + ".nii.gz")
 
     def uri(self, path):
         rel = os.path.relpath(path, self.deriv_root).replace(os.sep, "/")

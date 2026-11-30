@@ -8,6 +8,11 @@ Unreleased
 * Add wavefield core (polarity combination, phase unwrapping, Muthupillai
   phase-to-displacement) and MRE data I/O, including a loader for the
   Feng et al. 2025 public dataset.
+* BIDS names follow one scheme, with entities in BIDS order (``part``
+  before ``space`` before ``desc``): ``process_bids_mre`` derivatives gain
+  ``space-MRE`` (e.g. ``<stem>_part-phase_space-MRE_desc-unwrapped_MRE``,
+  ``<stem>_space-MRE_desc-final_mask``), and ``mbmre2nifti``/``nli2nifti
+  --bids`` put ``part`` first (``<prefix>_part-real_space-MRE_desc-ux_mremap``).
 * ``brain_mask(method="median_otsu")`` (the default) now fills holes in 3-D
   and slice by slice, as the ``otsu`` method already did (``fill_holes``,
   default true). Without it, dark iron-rich deep grey matter dropped out of

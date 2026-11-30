@@ -187,16 +187,16 @@ def test_process_bids_mre_outputs(tmp_path):
     assert "**/mre/" in (deriv / ".bidsignore").read_text()
 
     names = [
-        "desc-brain_mask",
-        "desc-brain_MREref",
-        "desc-eroded_mask",
-        "desc-final_mask",
-        "desc-masked_MREref",
-        "part-phase_desc-masked_MRE",
-        "part-phase_desc-unwrapped_MRE",
-        "desc-displacement_MRE",
-        "part-real_desc-wavefield_MRE",
-        "part-imag_desc-wavefield_MRE",
+        "space-MRE_desc-brain_mask",
+        "space-MRE_desc-brain_MREref",
+        "space-MRE_desc-eroded_mask",
+        "space-MRE_desc-final_mask",
+        "space-MRE_desc-masked_MREref",
+        "part-phase_space-MRE_desc-masked_MRE",
+        "part-phase_space-MRE_desc-unwrapped_MRE",
+        "space-MRE_desc-displacement_MRE",
+        "part-real_space-MRE_desc-wavefield_MRE",
+        "part-imag_space-MRE_desc-wavefield_MRE",
     ]
     for name in names:
         nii, js = _out(tmp_path, f"{name}.nii.gz"), _out(tmp_path, f"{name}.json")
@@ -207,28 +207,37 @@ def test_process_bids_mre_outputs(tmp_path):
         assert int(img.header["sform_code"]) == 2
         assert "Sources" in json.loads(js.read_text())
 
-    assert nib.load(_out(tmp_path, "desc-displacement_MRE.nii.gz")).shape == (*SHAPE, N_OFF, 3)
-    assert nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).shape == (*SHAPE, 3)
+    assert nib.load(_out(tmp_path, "space-MRE_desc-displacement_MRE.nii.gz")).shape == (
+        *SHAPE,
+        N_OFF,
+        3,
+    )
+    assert nib.load(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.nii.gz")).shape == (
+        *SHAPE,
+        3,
+    )
 
-    final = np.asarray(nib.load(_out(tmp_path, "desc-final_mask.nii.gz")).dataobj) > 0
-    eroded = np.asarray(nib.load(_out(tmp_path, "desc-eroded_mask.nii.gz")).dataobj) > 0
+    final = np.asarray(nib.load(_out(tmp_path, "space-MRE_desc-final_mask.nii.gz")).dataobj) > 0
+    eroded = np.asarray(nib.load(_out(tmp_path, "space-MRE_desc-eroded_mask.nii.gz")).dataobj) > 0
     np.testing.assert_array_equal(final, eroded)
 
-    re = nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
-    im = nib.load(_out(tmp_path, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    re = nib.load(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(tmp_path, "part-imag_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
     wave = re + 1j * im
     # Added phase noise of 0.01 rad gives ~0.0125 per component after scaling.
     err = np.abs(wave[final] - SCALE * expected[final])
     assert np.median(err) < 0.02 and err.max() < 0.1
     assert np.all(wave[~final] == 0)
 
-    meta = json.loads(_out(tmp_path, "part-real_desc-wavefield_MRE.json").read_text())
+    meta = json.loads(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.json").read_text())
     assert meta["EncodingDirectionLabels"] == ["X", "Y", "Z"]
     assert meta["VibrationFrequencyHz"] == 50.0
     assert meta["FieldOfViewMM"] == pytest.approx([s * v for s, v in zip(SHAPE, VOX)])
     assert np.isfinite(meta["OSSSNR"]) and meta["OSSSNR"] > 0
     assert "Units" not in meta
-    assert meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_desc-final_mask.nii.gz"
+    assert (
+        meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_space-MRE_desc-final_mask.nii.gz"
+    )
 
 
 def test_process_bids_mre_phase_scale(tmp_path):
@@ -242,11 +251,11 @@ def test_process_bids_mre_phase_scale(tmp_path):
     _, expected = _write_bids_run(tmp_path / "b")
     process_bids_mre(tmp_path / "b", "TEST", "A", mask_method="otsu", phase_scale=2.5)
     root = tmp_path / "b"
-    final = np.asarray(nib.load(_out(root, "desc-final_mask.nii.gz")).dataobj) > 0
-    re = nib.load(_out(root, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
-    im = nib.load(_out(root, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    final = np.asarray(nib.load(_out(root, "space-MRE_desc-final_mask.nii.gz")).dataobj) > 0
+    re = nib.load(_out(root, "part-real_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(root, "part-imag_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
     np.testing.assert_allclose((re + 1j * im)[final], 2.5 * expected[final], atol=1e-4)
-    meta = json.loads(_out(root, "desc-displacement_MRE.json").read_text())
+    meta = json.loads(_out(root, "space-MRE_desc-displacement_MRE.json").read_text())
     assert meta["PhaseToDisplacementScale"] == 2.5
 
 
@@ -281,26 +290,26 @@ def test_process_bids_mre_computes_scale_from_meg(tmp_path):
         tmp_path, scale=None, extra={"MotionEncodingGradient": MEG, "PolarityCombined": True}
     )
     process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
-    meta = json.loads(_out(tmp_path, "desc-displacement_MRE.json").read_text())
+    meta = json.loads(_out(tmp_path, "space-MRE_desc-displacement_MRE.json").read_text())
     k = phase_scale_from_metadata(
         {"VibrationFrequencyHz": 50, "MotionEncodingGradient": MEG, "PolarityCombined": True}
     )
     assert meta["PhaseToDisplacementScale"] == pytest.approx(k)
     assert "computed" in meta["PhaseToDisplacementScaleSource"]
     assert meta["Units"] == "um"
-    final = np.asarray(nib.load(_out(tmp_path, "desc-final_mask.nii.gz")).dataobj) > 0
-    re = nib.load(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")).get_fdata()
-    im = nib.load(_out(tmp_path, "part-imag_desc-wavefield_MRE.nii.gz")).get_fdata()
+    final = np.asarray(nib.load(_out(tmp_path, "space-MRE_desc-final_mask.nii.gz")).dataobj) > 0
+    re = nib.load(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
+    im = nib.load(_out(tmp_path, "part-imag_space-MRE_desc-wavefield_MRE.nii.gz")).get_fdata()
     np.testing.assert_allclose((re + 1j * im)[final], k * expected[final], atol=1e-4)
 
 
 def test_process_bids_mre_keeps_edited_mask(tmp_path):
     _write_bids_run(tmp_path, noise=0.01)
     process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", mask_only=True)
-    assert not _out(tmp_path, "part-phase_desc-unwrapped_MRE.nii.gz").exists()
+    assert not _out(tmp_path, "part-phase_space-MRE_desc-unwrapped_MRE.nii.gz").exists()
 
     # Hand-edit the final mask (as in ITK-SNAP): drop the top slices.
-    path = _out(tmp_path, "desc-final_mask.nii.gz")
+    path = _out(tmp_path, "space-MRE_desc-final_mask.nii.gz")
     img = nib.load(path)
     edited = np.asarray(img.dataobj).copy()
     edited[:, :, 7:] = 0
@@ -310,14 +319,16 @@ def test_process_bids_mre_keeps_edited_mask(tmp_path):
         process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
     process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", overwrite=True)
     np.testing.assert_array_equal(np.asarray(nib.load(path).dataobj), edited)
-    unwrapped = nib.load(_out(tmp_path, "part-phase_desc-unwrapped_MRE.nii.gz")).get_fdata()
+    unwrapped = nib.load(
+        _out(tmp_path, "part-phase_space-MRE_desc-unwrapped_MRE.nii.gz")
+    ).get_fdata()
     assert np.all(unwrapped[:, :, 7:] == 0)
 
     # replace_mask reseeds the final mask and keeps the edited one.
     process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", overwrite=True, replace_mask=True)
-    prev = _out(tmp_path, "desc-finalprev_mask.nii.gz")
+    prev = _out(tmp_path, "space-MRE_desc-finalprev_mask.nii.gz")
     np.testing.assert_array_equal(np.asarray(nib.load(prev).dataobj), edited)
-    assert _out(tmp_path, "desc-finalprev_mask.json").exists()
+    assert _out(tmp_path, "space-MRE_desc-finalprev_mask.json").exists()
     assert np.asarray(nib.load(path).dataobj)[:, :, 7:].any()
 
 
@@ -327,8 +338,8 @@ def test_cli_mre_process(tmp_path):
     args = ["mre-process", str(tmp_path), "--sub", "TEST", "--ses", "A", "--mask-method", "otsu"]
     result = runner.invoke(main, [*args, "--displacement-units", "um"])
     assert result.exit_code == 0, result.output
-    assert str(_out(tmp_path, "part-real_desc-wavefield_MRE.nii.gz")) in result.output
-    meta = json.loads(_out(tmp_path, "desc-displacement_MRE.json").read_text())
+    assert str(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.nii.gz")) in result.output
+    meta = json.loads(_out(tmp_path, "space-MRE_desc-displacement_MRE.json").read_text())
     assert meta["Units"] == "um"
 
     again = runner.invoke(main, args)

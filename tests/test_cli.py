@@ -138,7 +138,7 @@ def test_mbmre2nifti_bids_names_with_like(tmp_path):
     )
     assert result.exit_code == 0, result.output
     written = sorted(p.name for p in out_dir.iterdir())
-    assert "sub-TEST_ses-A_space-MRE_desc-ux_part-real_mremap.nii.gz" in written
+    assert "sub-TEST_ses-A_part-real_space-MRE_desc-ux_mremap.nii.gz" in written
     assert "sub-TEST_ses-A_space-MRE_desc-mask_mremap.nii.gz" in written
     img = nib.load(out_dir / "sub-TEST_ses-A_space-MRE_desc-magnitude_mremap.nii.gz")
     assert np.allclose(img.affine, aff)

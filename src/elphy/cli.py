@@ -69,7 +69,7 @@ def mbmre2nifti(mat_path, prefix, out_dir, bids, like, space, n_offsets, wavefie
     sidecar (see :mod:`elphy.bids`) with the drive frequency from
     mreParams and, when given, the offset count and wavefield units. With
     --bids the files are named
-    <prefix>_space-MRE_desc-ux_part-real_mremap.nii.gz and so on, and the
+    <prefix>_part-real_space-MRE_desc-ux_mremap.nii.gz and so on, and the
     sidecar <prefix>_space-MRE_mremap.json (<prefix>.json otherwise);
     --like copies the affine of a NIfTI on the same grid (for example the
     registered t2bet.nii) into every volume.

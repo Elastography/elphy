@@ -406,10 +406,10 @@ def test_process_bids_mre_nnunet_mask(stub_nnunet, models_root, tmp_path):
     process_bids_mre(bids_root, "TEST", "A", mask_method="nnunet", erode=0, mask_only=True)
 
     assert stub_nnunet.calls[-1][1]["spacing"] == [VOX[2], VOX[1], VOX[0]]
-    meta = json.loads(_out(bids_root, "desc-brain_mask.json").read_text())
+    meta = json.loads(_out(bids_root, "space-MRE_desc-brain_mask.json").read_text())
     assert meta["MaskMethod"] == "nnunet"
     assert meta["MaskParameters"] == {"model": "brain-magnitude"}
-    assert _out(bids_root, "desc-final_mask.nii.gz").exists()
+    assert _out(bids_root, "space-MRE_desc-final_mask.nii.gz").exists()
 
 
 def test_cli_mre_process_nnunet(stub_nnunet, models_root, tmp_path):
@@ -424,7 +424,7 @@ def test_cli_mre_process_nnunet(stub_nnunet, models_root, tmp_path):
         main, [*args, "--mask-method", "nnunet", "--model-dir", str(models_root), "--erode", "0"]
     )
     assert result.exit_code == 0, result.output
-    meta = json.loads(_out(bids_root, "desc-brain_mask.json").read_text())
+    meta = json.loads(_out(bids_root, "space-MRE_desc-brain_mask.json").read_text())
     assert meta["MaskParameters"]["model_dir"] == str(models_root)
 
     bad = runner.invoke(main, [*args, "--mask-method", "otsu", "--device", "cpu", "--overwrite"])

@@ -14,7 +14,7 @@ Within the BIDS pipeline
 ``elphy mre-process --mask-method nnunet`` (:func:`elphy.pipeline.process_bids_mre`)
 uses the same model on the run's ``_MREref`` image in place of the classical
 ``median_otsu`` / ``otsu`` methods of :mod:`elphy.mask`, and writes the result
-as ``desc-brain_mask`` in ``derivatives/elphy``.  The model predicts the final
+as ``space-MRE_desc-brain_mask`` in ``derivatives/elphy``.  The model predicts the final
 brain mask directly, so pass ``--erode 0`` unless further erosion is wanted.
 
 Installation

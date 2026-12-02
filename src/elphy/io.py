@@ -552,8 +552,8 @@ class BIDSMRERun:
 
     @property
     def direction_labels(self):
-        """Displacement component of each direction-axis entry, e.g. ``["Z", "Y", "X"]``."""
-        return [str(c).upper() for c in self.metadata.get("EncodingDirectionLabels", "ZYX")]
+        """Displacement component of each direction-axis entry, e.g. ``["Y", "X", "Z"]``."""
+        return [str(c).upper() for c in self.metadata.get("EncodingDirectionLabels", "YXZ")]
 
     def bids_uri(self, key):
         """BIDS URI of a source file relative to the raw dataset root."""

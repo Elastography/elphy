@@ -15,6 +15,13 @@ Unreleased
   ``motion_to_voxel`` or the raw sidecar's ``MotionToVoxelAxes``, and
   records ``MotionAxisCheck`` on the wavefield, warning when another map
   fits better (``check_axes``).
+* ``process_bids_mre`` computes the OSS-SNR with the encoded motion rotated
+  into the voxel frame by ``MotionToVoxelMatrix``, so each strain pairs a
+  displacement component with the derivative along the same axis. It
+  previously paired X, Y, Z with ``mbmre_for_inversion.mat`` dims 1, 2, 3,
+  which is not physical (nor ``Strain_SNR.m``'s frame, whose ``meshgrid``
+  fit puts x on dim 2 and flips X's sign). OSS-SNR values change; rerun
+  older derivatives before comparing.
 * ``scripts/dti_to_mre.py`` brings a DTI tensor fit into MRE space (FA, MD,
   V1-V3), with vectors also in the encoded-motion basis (``frame-motion``).
 * Add wavefield core (polarity combination, phase unwrapping, Muthupillai

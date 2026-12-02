@@ -57,6 +57,7 @@ from .motion_axes import (
     DEFAULT_MOTION_TO_VOXEL_SOURCE,
     check_motion_axes,
     motion_to_voxel_matrix,
+    to_voxel_components,
 )
 
 __all__ = [
@@ -190,36 +191,37 @@ def _load_mask(path, shape, affine):
     return mask
 
 
-def _oss_snr_mbmre_frame(unwrapped, mask, labels, voxel_size_mm):
-    """OSS-SNR and per-voxel map of the unwrapped phase in ``oss_snr_filter.m``'s frame.
+def _oss_snr_physical(unwrapped, mask, motion_to_voxel, voxel_size_mm):
+    """OSS-SNR and per-voxel map of the unwrapped phase, in the physical frame.
 
-    ``proc_mbmre_2.m`` computes the OSS-SNR on the unwrapped phase in
-    MATLAB's raw array order, with ``convdata.m`` placing the X, Y, Z
-    motions on array axes 0, 1, 2. The NIfTI axis convention is its own
-    inverse, so it maps the data back to that frame; X/Y/Z components are
-    then aligned with the strain derivatives as in MATLAB. The ratio is
-    unchanged by the phase-to-displacement scale and the offset flip.
+    The encoded motions are one vector: ``motion_to_voxel`` (3 x 3, columns
+    in the direction-axis label order; see :mod:`elphy.motion_axes`) maps
+    it to components along the NIfTI voxel axes, so each strain term pairs
+    a displacement component with the derivative along the same physical
+    axis. The octahedral shear strain is rotation-invariant, so any
+    consistent frame gives the same value; a component paired with the
+    wrong axis does not.
 
     As in ``oss_snr_filter.m``, each offset volume's spatial mean within
     the mask is removed first, so uniform per-volume phase offsets (from
-    unwrapping or bulk motion) do not count as noise. Returns the scalar
-    OSS-SNR and the per-voxel map in the NIfTI frame of ``unwrapped``.
+    unwrapping or bulk motion) do not count as noise. The ratio is
+    unchanged by the phase-to-displacement scale and the offset flip.
+    Returns the scalar OSS-SNR and the per-voxel map.
     """
-    from .io import _mbmre_axes_to_nifti
     from .strain import motion_noise_amplitude, oss_snr
     from .wavefield import remove_volume_mean, temporal_harmonic
 
-    order = [labels.index(c) for c in ("X", "Y", "Z")]
-    centred = remove_volume_mean(np.take(unwrapped, order, axis=4), mask)
-    offsets = _mbmre_axes_to_nifti(centred)
-    m = _mbmre_axes_to_nifti(mask)
-    amp = temporal_harmonic(offsets, offset_axis=3)
-    noise = motion_noise_amplitude(offsets, amp, offset_axis=3)
-    dx, dy, dz = voxel_size_mm
+    M = np.asarray(motion_to_voxel, dtype=float)
+    centred = remove_volume_mean(unwrapped, mask)
+    amp = temporal_harmonic(centred, offset_axis=3)
+    noise = motion_noise_amplitude(centred, amp, offset_axis=3)
+    # Noise amplitudes are unsigned: a signed permutation only reorders them.
+    amp = to_voxel_components(amp, M, direction_axis=3)
+    noise = to_voxel_components(noise, np.abs(M), direction_axis=3)
     snr, snr_map = oss_snr(
-        amp, noise, (dy, dx, dz), mask=m, direction_axis=3, return_distribution=True
+        amp, noise, tuple(voxel_size_mm), mask=mask, direction_axis=3, return_distribution=True
     )
-    return float(snr), _mbmre_axes_to_nifti(snr_map)
+    return float(snr), snr_map
 
 
 def phase_scale_from_metadata(meta):
@@ -390,9 +392,11 @@ def process_bids_mre(
     Notes
     -----
     The OSS-SNR follows McGarry et al. (2011) via
-    :func:`elphy.strain.oss_snr`, computed in the MATLAB array frame used
-    by ``oss_snr_filter.m``, after that script's per-volume spatial-mean
-    removal. It omits the script's pre-filtering (``Strain_SNR``) and
+    :func:`elphy.strain.oss_snr`, with the encoded motion rotated into the
+    voxel frame by ``MotionToVoxelMatrix`` so strains are physical (the
+    MATLAB ``oss_snr_filter.m``/``Strain_SNR.m`` frame flips X's sign, and
+    earlier elphy paired X with array axis 0), after that script's
+    per-volume spatial-mean removal. It omits the script's pre-filtering (``Strain_SNR``) and
     empirical ``1.35`` (and ``1/sqrt(2.5)`` for 4 offsets) factors, and
     fixes ``OSS_noise.m``'s z-derivative indexing, so values are not on
     the historical ``mreParams.oss_snr`` scale (they run about 2.5-4 times
@@ -665,11 +669,14 @@ def process_bids_mre(
     harmonic = temporal_harmonic(disp, offset_axis=3)
     xyz = [labels.index(c) for c in ("X", "Y", "Z")]
     wave = np.take(harmonic, xyz, axis=3) * final[:, :, :, None]
-    snr, snr_map = _oss_snr_mbmre_frame(unwrapped, final, labels, vox)
+    snr, snr_map = _oss_snr_physical(
+        unwrapped, final, motion_to_voxel_matrix(labels, motion_to_voxel), vox
+    )
     oss_method = (
-        "elphy.strain.oss_snr (McGarry et al. 2011) on the unwrapped phase in "
-        "oss_snr_filter.m's MATLAB array frame, with that script's per-volume "
-        "spatial-mean removal but without its pre-filtering and empirical 1.35 "
+        "elphy.strain.oss_snr (McGarry et al. 2011) on the unwrapped phase as a "
+        "vector in the physical voxel frame (MotionToVoxelMatrix @ [X, Y, Z]), with "
+        "oss_snr_filter.m's per-volume spatial-mean removal but without its "
+        "pre-filtering and empirical 1.35 "
         "(1/sqrt(2.5) for 4 offsets) factors, so not on the scale of historical "
         "mreParams.oss_snr."
     )

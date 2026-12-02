@@ -72,3 +72,24 @@ def test_check_motion_axes_recovers_the_map():
     best_ratio, best_M = scores[0]
     np.testing.assert_array_equal(best_M, M)
     assert best_ratio < 0.05 < scores[1][0]
+
+
+def test_oss_snr_uses_the_motion_matrix():
+    """OSS-SNR of encoded data with its matrix equals that of the voxel-frame field."""
+    from elphy.pipeline import _oss_snr_physical
+
+    rng = np.random.default_rng(2)
+    u_ijk = _solenoidal_field(seed=3)
+    u_ijk = u_ijk / np.abs(u_ijk).max()
+    mask = _mask()
+    t = np.arange(4) * 2 * np.pi / 4
+    offsets = np.real(u_ijk[..., None, :] * np.exp(1j * t)[:, None])  # [x, y, z, offset, dir]
+    offsets = offsets + 0.02 * rng.normal(size=offsets.shape)
+    M = motion_to_voxel_matrix("XYZ")
+    encoded = to_voxel_components(offsets, M.T)
+    ref, ref_map = _oss_snr_physical(offsets, mask, np.eye(3), VOX)
+    snr, snr_map = _oss_snr_physical(encoded, mask, M, VOX)
+    assert snr == pytest.approx(ref, rel=1e-6)
+    np.testing.assert_allclose(snr_map, ref_map, rtol=1e-6, atol=1e-9)
+    wrong, _ = _oss_snr_physical(encoded, mask, np.eye(3), VOX)
+    assert wrong != pytest.approx(ref, rel=0.01)

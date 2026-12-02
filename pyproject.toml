@@ -88,6 +88,12 @@ addopts = "-ra"
 [tool.coverage.run]
 source = ["elphy"]
 branch = true
+# Legacy drafts, also excluded from ruff; geometry_class_def.py does not parse.
+omit = [
+    "*/elphy/elphy_file.py",
+    "*/elphy/geometry_class_def.py",
+    "*/elphy/measure_class_def.py",
+]
 
 [tool.coverage.report]
 show_missing = true

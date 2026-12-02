@@ -17,6 +17,8 @@ Currently supported:
   (``mre_toolbox``'s ``ReconProps.mat``): see
   :func:`load_nli_reconprops`, the counterpart to
   :func:`elphy.export.export_nli_nifti`.
+* BIDS MRE runs written by ``proc_mbmre_lr_bids.m`` (BPSMatlab ``recon_lr``):
+  see :func:`load_bids_mre`.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ __all__ = [
     "load_nli_reconprops",
     "MREWavefield",
     "load_scidb_feng2025",
+    "BIDSMRERun",
+    "load_bids_mre",
 ]
 
 #: Vibration frequencies (Hz) of the Feng et al. 2025 dataset, in the
@@ -474,4 +478,179 @@ def load_scidb_feng2025(directory, name="", load=("PhaseRaw", "Mag", "U", "G")):
         meg_sensitivity_rad_per_mm=dict(FENG2025_MEG_SENSITIVITY_RAD_PER_MM),
         name=name,
         **kwargs,
+    )
+
+
+def _bids_label(label, entity):
+    """Accept ``"VIVO123"`` or ``"sub-VIVO123"``; BIDS labels are alphanumeric."""
+    import re
+
+    label = str(label)
+    if label.startswith(f"{entity}-"):
+        label = label[len(entity) + 1 :]
+    if not re.fullmatch(r"[A-Za-z0-9]+", label):
+        raise ValueError(f"{entity} label {label!r} must be alphanumeric (BIDS)")
+    return label
+
+
+@dataclass
+class BIDSMRERun:
+    """One MRE run read from a BIDS dataset by :func:`load_bids_mre`.
+
+    Attributes
+    ----------
+    phase : numpy.ndarray
+        Polarity-combined motion-encoded phase in radians,
+        ``[x, y, z, offset, direction]``, exactly as stored (NaNs kept).
+    reference : numpy.ndarray
+        Magnitude reference image ``[x, y, z]`` (``_MREref``; the
+        ``t2stack`` of ``mre_toolbox``).
+    metadata : dict
+        The run's ``_MRE.json`` sidecar.
+    affine : numpy.ndarray
+        4x4 affine of the phase image (shared by the reference image).
+    phase_header, reference_header : nibabel.Nifti1Header
+        Headers of the source images, reused when writing derivatives so
+        that they keep the source's affine, sform/qform codes, and units.
+    sub, ses : str
+        BIDS labels (without the ``sub-``/``ses-`` prefix).
+    run : int
+        Run index.
+    bids_root : str
+        Root of the BIDS dataset.
+    paths : dict
+        Source file paths, keyed ``"phase"``, ``"magnitude"``,
+        ``"reference"``, ``"sidecar"``.
+    """
+
+    phase: np.ndarray
+    reference: np.ndarray
+    metadata: dict
+    affine: np.ndarray
+    phase_header: object
+    reference_header: object
+    sub: str
+    ses: str
+    run: int
+    bids_root: str
+    paths: dict
+
+    @property
+    def stem(self):
+        """BIDS filename stem, e.g. ``sub-VIVO123_ses-A_run-1``."""
+        return f"sub-{self.sub}_ses-{self.ses}_run-{self.run}"
+
+    @property
+    def voxel_size_mm(self):
+        """Voxel spacing ``(dx, dy, dz)`` in mm, from the image header."""
+        return np.asarray(self.reference_header.get_zooms()[:3], dtype=float)
+
+    @property
+    def frequency_hz(self):
+        """Vibration frequency in Hz (sidecar ``VibrationFrequencyHz``)."""
+        return float(self.metadata["VibrationFrequencyHz"])
+
+    @property
+    def direction_labels(self):
+        """Displacement component of each direction-axis entry, e.g. ``["Z", "Y", "X"]``."""
+        return [str(c).upper() for c in self.metadata.get("EncodingDirectionLabels", "ZYX")]
+
+    def bids_uri(self, key):
+        """BIDS URI of a source file relative to the raw dataset root."""
+        import os
+
+        rel = os.path.relpath(self.paths[key], self.bids_root).replace(os.sep, "/")
+        return f"bids:raw:{rel}"
+
+
+def load_bids_mre(bids_root, sub, ses, run=1):
+    """Load one MRE run written by ``proc_mbmre_lr_bids.m`` (BPSMatlab ``recon_lr``).
+
+    Reads, from ``<bids_root>/sub-<sub>/ses-<ses>/mre/``::
+
+        sub-<sub>_ses-<ses>_run-<run>_part-phase_MRE.nii.gz   [x y z offset direction]
+        sub-<sub>_ses-<ses>_run-<run>_MREref.nii.gz           [x y z]
+        sub-<sub>_ses-<ses>_run-<run>_MRE.json                sidecar
+
+    The arrays are already in ``mre_toolbox``'s NIfTI voxel orientation
+    (that of ``t2stack.nii``/``maskx.nii``), so no axis reordering is
+    applied here. The ``_part-mag_MRE`` image (``|F_tot|``, a polarity
+    ratio rather than an anatomical image) is not loaded; its path is
+    recorded in :attr:`BIDSMRERun.paths` when present.
+
+    Parameters
+    ----------
+    bids_root : str or path-like
+        Root of the BIDS dataset.
+    sub, ses : str
+        Subject and session labels, with or without the ``sub-``/``ses-``
+        prefix.
+    run : int, optional
+        Run index (default ``1``).
+
+    Returns
+    -------
+    BIDSMRERun
+    """
+    import json
+    import os
+
+    import nibabel as nib
+
+    sub = _bids_label(sub, "sub")
+    ses = _bids_label(ses, "ses")
+    run = int(run)
+    bids_root = os.path.abspath(os.fspath(bids_root))
+    mre_dir = os.path.join(bids_root, f"sub-{sub}", f"ses-{ses}", "mre")
+    stem = f"sub-{sub}_ses-{ses}_run-{run}"
+    paths = {
+        "phase": os.path.join(mre_dir, f"{stem}_part-phase_MRE.nii.gz"),
+        "magnitude": os.path.join(mre_dir, f"{stem}_part-mag_MRE.nii.gz"),
+        "reference": os.path.join(mre_dir, f"{stem}_MREref.nii.gz"),
+        "sidecar": os.path.join(mre_dir, f"{stem}_MRE.json"),
+    }
+    for key in ("phase", "reference", "sidecar"):
+        if not os.path.exists(paths[key]):
+            raise FileNotFoundError(f"BIDS MRE {key} file not found: {paths[key]}")
+    if not os.path.exists(paths["magnitude"]):
+        paths["magnitude"] = None
+
+    with open(paths["sidecar"]) as f:
+        metadata = json.load(f)
+
+    phase_img = nib.load(paths["phase"])
+    ref_img = nib.load(paths["reference"])
+    phase = np.asarray(phase_img.get_fdata(dtype=np.float64))
+    reference = np.asarray(ref_img.get_fdata(dtype=np.float64))
+
+    if phase.ndim != 5:
+        raise ValueError(
+            f"expected a 5-D [x, y, z, offset, direction] phase image, got shape {phase.shape}"
+        )
+    if reference.shape != phase.shape[:3]:
+        raise ValueError(
+            f"reference shape {reference.shape} does not match phase spatial "
+            f"shape {phase.shape[:3]}"
+        )
+    if not np.allclose(phase_img.affine, ref_img.affine):
+        raise ValueError("phase and reference images have different affines")
+    labels = metadata.get("EncodingDirectionLabels")
+    if labels is not None and len(labels) != phase.shape[4]:
+        raise ValueError(
+            f"EncodingDirectionLabels has {len(labels)} entries but the phase "
+            f"image has {phase.shape[4]} directions"
+        )
+
+    return BIDSMRERun(
+        phase=phase,
+        reference=reference,
+        metadata=metadata,
+        affine=np.asarray(phase_img.affine),
+        phase_header=phase_img.header,
+        reference_header=ref_img.header,
+        sub=sub,
+        ses=ses,
+        run=run,
+        bids_root=bids_root,
+        paths=paths,
     )

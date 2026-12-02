@@ -119,6 +119,61 @@ def test_meg_sensitivity_muthupillai_formula():
     np.testing.assert_allclose(wf.phase_to_displacement(phase, k), xi, rtol=1e-12)
 
 
+# Values from mre_toolbox/calculate_efficiency.m (50 Hz, 78 mT/m,
+# 10 us raster, flow-compensated, x2 for the spin echo, gamma = 42.58 MHz/T).
+@pytest.mark.parametrize(
+    "ramp_s, um_per_rad",
+    [(1.0e-3, 2.2108973842140354), (1.5e-3, 2.466866412098665)],
+)
+def test_meg_encoding_efficiency_matches_matlab(ramp_s, um_per_rad):
+    _, g = wf.meg_waveform(50.0, 78e-3, ramp_s)
+    k = wf.meg_encoding_efficiency(
+        g, 10e-6, 50.0, repeats=2, gyromagnetic_ratio=42.58e6 * 2 * np.pi
+    )
+    assert 1e6 / k == pytest.approx(um_per_rad, rel=1e-12)
+
+
+def test_meg_waveform_flow_compensated_moments():
+    t, g = wf.meg_waveform(50.0, 78e-3, 1.5e-3)
+    assert t[1] - t[0] == pytest.approx(10e-6)
+    assert t[-1] == pytest.approx(0.02 - 10e-6)  # one 20 ms period
+    assert g.min() == pytest.approx(-78e-3)
+    assert 0 < g.max() < 78e-3  # middle lobe scaled down to balance area
+    assert abs(g.sum()) < 1e-12  # zeroth moment
+    assert abs((g * t).sum()) / (np.abs(g) * t).sum() < 1e-12  # first moment
+
+
+def test_meg_waveform_bipolar_and_periods():
+    t1, g1 = wf.meg_waveform(100.0, 0.03, 0.5e-3, shape="bipolar")
+    assert abs(g1.sum()) < 1e-12
+    t3, g3 = wf.meg_waveform(100.0, 0.03, 0.5e-3, shape="bipolar", n_periods=3)
+    np.testing.assert_array_equal(g3, np.tile(g1, 3))
+    assert t3.size == 3 * t1.size
+
+
+def test_meg_waveform_rejects_bad_input():
+    with pytest.raises(ValueError, match="shape"):
+        wf.meg_waveform(50.0, 0.078, 1e-3, shape="sine")
+    with pytest.raises(ValueError, match="do not fit"):
+        wf.meg_waveform(200.0, 0.078, 1e-3)  # 1.25 ms lobes, 2 ms of ramps
+
+
+def test_meg_encoding_efficiency_square_wave_matches_muthupillai():
+    # A bipolar MEG with near-instant ramps is a square wave, for which
+    # Muthupillai's k = 2 gamma N T G / pi holds.
+    f, G, N, dt = 100.0, 0.03, 4, 1e-7
+    _, g = wf.meg_waveform(f, G, dt, raster_s=dt, shape="bipolar", n_periods=N)
+    k = wf.meg_encoding_efficiency(g, dt, f)
+    assert k == pytest.approx(wf.meg_sensitivity_muthupillai(N, 1 / f, G), rel=1e-3)
+
+
+def test_meg_encoding_efficiency_ignores_time_origin():
+    _, g = wf.meg_waveform(50.0, 78e-3, 1.5e-3)
+    k = wf.meg_encoding_efficiency(g, 10e-6, 50.0)
+    shifted = np.concatenate([np.zeros(137), g])
+    assert wf.meg_encoding_efficiency(shifted, 10e-6, 50.0) == pytest.approx(k, rel=1e-12)
+
+
 def test_unwrap_recovers_ramp():
     # A phase ramp exceeding +-pi, wrapped, should unwrap back (up to a
     # global constant).
@@ -138,6 +193,46 @@ def test_unwrap_mask_zeroes_outside():
     mask[2:6, 2:6, :] = True
     out = wf.unwrap_field(phase[..., None], mask=mask)[..., 0]
     assert np.all(out[~mask] == 0.0)
+
+
+def _wave_offsets(n_off=4, k=(0, 1, 0, -2), bulk=0.0):
+    # [x, y, z, offset, direction]: a travelling wave plus per-volume 2*pi steps.
+    x = np.arange(12)[:, None, None]
+    t = 2 * np.pi * np.arange(n_off) / n_off
+    vols = [
+        0.8 * np.cos(2 * np.pi * x / 6 - ti) + bulk * np.cos(ti) + 2 * np.pi * ki
+        for ti, ki in zip(t, k, strict=True)
+    ]
+    field = np.stack([np.broadcast_to(v, (12, 5, 4)) for v in vols], axis=3)
+    return np.repeat(field[..., None], 3, axis=4)
+
+
+def test_correct_offset_wraps_removes_whole_cycles_only():
+    mask = np.ones((12, 5, 4), bool)
+    mask[0] = False
+    jumped = _wave_offsets(k=(0, 1, 0, -2), bulk=0.5)
+    clean = _wave_offsets(k=(0, 0, 0, 0), bulk=0.5)
+    out, cycles = wf.correct_offset_wraps(jumped, mask)
+    assert cycles.shape == (4, 3)
+    np.testing.assert_array_equal(cycles[:, 0], [0, 1, 0, -2])
+    # The bulk motion (0.5 rad, below pi) is kept; only the steps go.
+    np.testing.assert_allclose(out[mask], clean[mask], atol=1e-12)
+    assert np.all(out[~mask] == 0)
+    # Already consistent data are left alone.
+    again, k2 = wf.correct_offset_wraps(out, mask)
+    assert not k2.any()
+    np.testing.assert_allclose(again, out)
+
+
+def test_remove_volume_mean_zeroes_each_volume_mean():
+    mask = np.ones((12, 5, 4), bool)
+    mask[:2] = False
+    field = _wave_offsets(k=(0, 1, 0, -2), bulk=0.5)
+    out = wf.remove_volume_mean(field, mask)
+    np.testing.assert_allclose(out[mask].mean(axis=0), 0, atol=1e-12)
+    assert np.all(out[~mask] == 0)
+    with pytest.raises(ValueError, match="mask shape"):
+        wf.remove_volume_mean(field, mask[:-1])
 
 
 def test_raw_phase_to_wavefield_pipeline():

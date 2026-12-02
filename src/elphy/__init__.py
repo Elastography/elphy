@@ -12,6 +12,10 @@ __email__ = "aandrsn3@illinois.edu"
 __version__ = "0.1.0"
 
 # Core wavefield operations (numpy-only; always importable).
+# ``masking`` is exposed as a submodule only: its torch / nnU-Net
+# dependencies are optional and imported lazily inside its functions.
+from . import bids, masking
+
 # I/O helpers (scipy / h5py imported lazily inside the functions).
 from .export import (
     InversionPayload,
@@ -34,17 +38,24 @@ from .inversion import (
 from .io import (
     FENG2025_FREQUENCIES_HZ,
     FENG2025_MEG_SENSITIVITY_RAD_PER_MM,
+    BIDSMRERun,
     MREWavefield,
+    load_bids_mre,
     load_mat_array,
     load_mbmre_for_inversion,
     load_nli_reconprops,
     load_scidb_feng2025,
+)
+from .mask import (
+    brain_mask,
+    erode_inplane,
 )
 from .operators import (
     bandpass_filter,
     curl,
     divergence,
 )
+from .pipeline import phase_scale_from_metadata, process_bids_mre
 from .strain import (
     motion_noise_amplitude,
     octahedral_normal_strain,
@@ -54,7 +65,10 @@ from .strain import (
 )
 from .wavefield import (
     combine_encodings,
+    harmonic_to_offsets,
+    meg_encoding_efficiency,
     meg_sensitivity_muthupillai,
+    meg_waveform,
     phase_to_displacement,
     raw_phase_to_wavefield,
     temporal_harmonic,
@@ -63,12 +77,18 @@ from .wavefield import (
 )
 
 __all__ = [
+    "bids",
+    "masking",
     "wrap_to_pi",
     "combine_encodings",
     "unwrap_field",
     "phase_to_displacement",
     "meg_sensitivity_muthupillai",
+    "meg_waveform",
+    "meg_encoding_efficiency",
     "temporal_harmonic",
+    "harmonic_to_offsets",
+    "phase_scale_from_metadata",
     "raw_phase_to_wavefield",
     "bandpass_filter",
     "curl",
@@ -96,6 +116,11 @@ __all__ = [
     "load_mbmre_for_inversion",
     "load_nli_reconprops",
     "load_scidb_feng2025",
+    "load_bids_mre",
+    "BIDSMRERun",
+    "brain_mask",
+    "erode_inplane",
+    "process_bids_mre",
     "MREWavefield",
     "FENG2025_FREQUENCIES_HZ",
     "FENG2025_MEG_SENSITIVITY_RAD_PER_MM",

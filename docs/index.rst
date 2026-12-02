@@ -8,6 +8,8 @@ Welcome to MR Elastography's documentation!
    readme
    installation
    usage
+   bids
+   masking
    modules
    contributing
    authors

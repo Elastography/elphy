@@ -44,7 +44,12 @@ dependencies = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
+# Classical brain masking (elphy.mask.brain_mask method="median_otsu").
+mask = [
+    "dipy>=1.9",
+]
 dev = [
+    "dipy>=1.9",
     "pytest>=7.0",
     "coverage>=6.0",
     "ruff>=0.6",
@@ -54,6 +59,12 @@ dev = [
 ]
 docs = [
     "sphinx>=5.0",
+]
+# Automatic brain masking with pre-trained nnU-Net models (elphy.masking).
+# For GPU inference install a CUDA build of PyTorch first (see pytorch.org).
+nnunet = [
+    "torch>=2.1",
+    "nnunetv2>=2.5",
 ]
 
 [project.urls]

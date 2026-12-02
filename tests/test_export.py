@@ -169,12 +169,12 @@ def test_nifti_export_bids_names_and_like(tmp_path):
             "sub-T_ses-A_space-MRE_desc-mask_mremap.nii.gz",
         ]
         + [
-            f"sub-T_ses-A_space-MRE_desc-u{c}_part-{p}_mremap.nii.gz"
+            f"sub-T_ses-A_part-{p}_space-MRE_desc-u{c}_mremap.nii.gz"
             for c in "xyz"
             for p in ("real", "imag")
         ]
     )
-    img = nib.load(out / "sub-T_ses-A_space-MRE_desc-ux_part-real_mremap.nii.gz")
+    img = nib.load(out / "sub-T_ses-A_part-real_space-MRE_desc-ux_mremap.nii.gz")
     assert np.allclose(img.affine, aff)
     assert np.allclose(img.get_fdata(), field[..., 0].real.astype(np.float32))
 

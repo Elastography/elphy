@@ -23,17 +23,20 @@ def test_mbmre2nifti_default_output_dir(tmp_path):
     out_dir = tmp_path / "mbmre_nifti"
     written = sorted(p.name for p in out_dir.iterdir())
     assert written == sorted(
-        f"sub-TEST_ses-A_run-1_{suffix}"
-        for suffix in (
-            "ux_real.nii.gz",
-            "ux_imag.nii.gz",
-            "uy_real.nii.gz",
-            "uy_imag.nii.gz",
-            "uz_real.nii.gz",
-            "uz_imag.nii.gz",
-            "mask.nii.gz",
-            "magnitude.nii.gz",
-        )
+        [
+            f"sub-TEST_ses-A_run-1_{suffix}"
+            for suffix in (
+                "ux_real.nii.gz",
+                "ux_imag.nii.gz",
+                "uy_real.nii.gz",
+                "uy_imag.nii.gz",
+                "uz_real.nii.gz",
+                "uz_imag.nii.gz",
+                "mask.nii.gz",
+                "magnitude.nii.gz",
+            )
+        ]
+        + ["sub-TEST_ses-A_run-1.json"]
     )
     assert all(str(out_dir / name) in result.output for name in written)
 
@@ -135,7 +138,7 @@ def test_mbmre2nifti_bids_names_with_like(tmp_path):
     )
     assert result.exit_code == 0, result.output
     written = sorted(p.name for p in out_dir.iterdir())
-    assert "sub-TEST_ses-A_space-MRE_desc-ux_part-real_mremap.nii.gz" in written
+    assert "sub-TEST_ses-A_part-real_space-MRE_desc-ux_mremap.nii.gz" in written
     assert "sub-TEST_ses-A_space-MRE_desc-mask_mremap.nii.gz" in written
     img = nib.load(out_dir / "sub-TEST_ses-A_space-MRE_desc-magnitude_mremap.nii.gz")
     assert np.allclose(img.affine, aff)

@@ -350,9 +350,11 @@ def shear_stiffness(shear_modulus_pa):
 
 
 def _bids_name(prefix, desc, space="MRE", suffix="mremap", part=None):
-    parts = [prefix, f"space-{space}", f"desc-{desc}"]
+    # BIDS entity order: part before space before desc.
+    parts = [prefix]
     if part is not None:
         parts.append(f"part-{part}")
+    parts += [f"space-{space}", f"desc-{desc}"]
     return "_".join(parts) + f"_{suffix}.nii.gz"
 
 
@@ -404,7 +406,7 @@ def export_inversion_nifti(
     naming : {"legacy", "bids"}
         ``"legacy"`` writes ``<prefix>_ux_real.nii.gz``, ``<prefix>_mask.nii.gz``,
         ``<prefix>_magnitude.nii.gz``; ``"bids"`` writes
-        ``<prefix>_space-<space>_desc-ux_part-real_mremap.nii.gz``,
+        ``<prefix>_part-real_space-<space>_desc-ux_mremap.nii.gz``,
         ``..._desc-mask_mremap.nii.gz`` and ``..._desc-magnitude_mremap.nii.gz``.
     like : str or path-like, optional
         A NIfTI image on the same grid (for example the ``t2bet.nii`` the

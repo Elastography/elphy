@@ -21,6 +21,8 @@ def test_public_api_exposed():
         "unwrap_field",
         "phase_to_displacement",
         "meg_sensitivity_muthupillai",
+        "meg_waveform",
+        "meg_encoding_efficiency",
         "raw_phase_to_wavefield",
         "load_mat_array",
         "load_mbmre_for_inversion",

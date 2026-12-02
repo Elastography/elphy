@@ -52,6 +52,13 @@ import warnings
 
 import numpy as np
 
+from .motion_axes import (
+    DEFAULT_MOTION_TO_VOXEL,
+    DEFAULT_MOTION_TO_VOXEL_SOURCE,
+    check_motion_axes,
+    motion_to_voxel_matrix,
+)
+
 __all__ = [
     "process_bids_mre",
     "phase_scale_from_metadata",
@@ -288,6 +295,8 @@ def process_bids_mre(
     displacement_units=None,
     phase_scale=None,
     remove_mean=False,
+    motion_to_voxel=None,
+    check_axes=True,
 ):
     """Mask, unwrap, and build the displacement wavefield for one BIDS MRE run.
 
@@ -359,6 +368,18 @@ def process_bids_mre(
         Displacement per radian of phase. Default: the sidecar's
         ``PhaseToDisplacementScale`` (older runs), else computed from its
         ``MotionEncodingGradient`` by :func:`phase_scale_from_metadata`.
+    motion_to_voxel : dict, optional
+        Voxel-axis vector (components along NIfTI i, j, k) of each encoded
+        motion label, e.g. ``{"X": (0, 0, -1), "Y": (-1, 0, 0), "Z": (0, 1, 0)}``.
+        Default: the raw sidecar's ``MotionToVoxelAxes``, else
+        :data:`elphy.motion_axes.DEFAULT_MOTION_TO_VOXEL`. Written to every
+        direction-indexed sidecar as ``MotionToVoxelMatrix`` (columns in
+        that file's ``EncodingDirectionLabels`` order), so
+        ``u_ijk = MotionToVoxelMatrix @ u``.
+    check_axes : bool, optional
+        Score the map with :func:`elphy.motion_axes.check_motion_axes`
+        (wavefield ``MotionAxisCheck``) and warn when another map makes the
+        wavefield more divergence-free. Default ``True``.
 
     Returns
     -------
@@ -543,6 +564,22 @@ def process_bids_mre(
         "MatrixSize": [nx, ny, nz],
     }
 
+    if motion_to_voxel is not None:
+        axes_source = "motion_to_voxel argument"
+    elif "MotionToVoxelAxes" in meta:
+        motion_to_voxel = meta["MotionToVoxelAxes"]
+        axes_source = "MotionToVoxelAxes in the MRE sidecar"
+    else:
+        motion_to_voxel = DEFAULT_MOTION_TO_VOXEL
+        axes_source = DEFAULT_MOTION_TO_VOXEL_SOURCE
+    motion_to_voxel = {str(k).upper(): v for k, v in motion_to_voxel.items()}
+
+    def axes_meta(order):
+        return {
+            "MotionToVoxelMatrix": motion_to_voxel_matrix(order, motion_to_voxel).tolist(),
+            "MotionToVoxelSource": axes_source,
+        }
+
     w.save(
         "desc-masked_MREref",
         ref * final,
@@ -566,6 +603,7 @@ def process_bids_mre(
             "Units": "rad",
             "DimensionLabels": ["x", "y", "z", "offset", "direction"],
             "EncodingDirectionLabels": labels,
+            **axes_meta(labels),
             "OffsetsReversed": reversed_offsets,
             **common,
         },
@@ -592,6 +630,7 @@ def process_bids_mre(
             "Units": "rad",
             "DimensionLabels": ["x", "y", "z", "offset", "direction"],
             "EncodingDirectionLabels": labels,
+            **axes_meta(labels),
             "OffsetsReversed": reversed_offsets,
             "UnwrappingMethod": "skimage.restoration.unwrap_phase (3-D, masked) "
             "via elphy.wavefield.unwrap_field",
@@ -614,6 +653,7 @@ def process_bids_mre(
             **unit,
             "DimensionLabels": ["x", "y", "z", "offset", "direction"],
             "EncodingDirectionLabels": labels,
+            **axes_meta(labels),
             "OffsetsReversed": False,
             "PhaseToDisplacementScale": scale,
             "PhaseToDisplacementScaleSource": scale_source,
@@ -647,6 +687,30 @@ def process_bids_mre(
         },
         "MRE OSS-SNR map",
     )
+    axis_check = {}
+    if check_axes:
+        M = motion_to_voxel_matrix("XYZ", motion_to_voxel)
+        scores = check_motion_axes(wave, vox, final)
+        chosen = next(r for r, Mi in scores if np.allclose(Mi, M) or np.allclose(Mi, -M))
+        best, best_M = scores[0]
+        is_best = bool(np.allclose(best_M, M) or np.allclose(best_M, -M))
+        axis_check = {
+            "MotionAxisCheck": {
+                "Method": "elphy.motion_axes.check_motion_axes: RMS|div u|/RMS|curl u| in "
+                "the eroded mask for every signed permutation map (lower is more physical)",
+                "DivergenceCurlRatio": chosen,
+                "BestDivergenceCurlRatio": best,
+                "BestMotionToVoxelMatrix": best_M.tolist(),
+                "MatrixIsBest": is_best,
+            }
+        }
+        if not is_best:
+            warnings.warn(
+                f"{data.stem}: MotionToVoxelMatrix gives |div|/|curl| = {chosen:.3f}, but "
+                f"{best_M.tolist()} gives {best:.3f}; check the motion-to-voxel map "
+                "(motion_to_voxel argument or MotionToVoxelAxes in the sidecar).",
+                stacklevel=2,
+            )
     wave_meta = {
         "Sources": [w.uri(unwrapped_path), final_uri],
         **unit,
@@ -661,8 +725,11 @@ def process_bids_mre(
         "OSSSNRMethod": oss_method,
         **offset_correction,
         "AxisConvention": "Components are the encoded X/Y/Z motions as stored "
-        "(Xmotion/Ymotion/Zmotion of mbmre_for_inversion.mat), not sign-adjusted "
-        "for the axis flips of the NIfTI orientation.",
+        "(Xmotion/Ymotion/Zmotion of mbmre_for_inversion.mat). The labels do not "
+        "name image axes: the displacement vector along the NIfTI voxel axes i, j, k "
+        "is MotionToVoxelMatrix @ [X, Y, Z].",
+        **axes_meta(["X", "Y", "Z"]),
+        **axis_check,
         **common,
     }
     for part, arr in (("real", wave.real), ("imag", wave.imag)):

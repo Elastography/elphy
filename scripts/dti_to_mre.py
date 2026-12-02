@@ -15,12 +15,16 @@ the DWI image axes) is interpolated trilinearly, rotated into the target frame
 (D' = R D R^T, exact for a rigid chain), and eigen-decomposed per voxel. FA and
 MD are recomputed from the resampled tensor, so FA, MD and V1-V3 agree.
 
-Vectors are written in two frames:
-  frame "nifti":  components along the MRE NIfTI voxel axes i, j, k
-  frame "mbmre":  components along the array axes of mbmre_for_inversion.mat
-                  (X, Y, Z = MATLAB array dims 1, 2, 3), i.e. the frame of
-                  Xmotion/Ymotion/Zmotion arrays; still to be confirmed: the
-                  sign of each encoded motion component along its array axis.
+Each vector is one vector, written in three bases (each a matrix on the whole
+vector, so lengths and angles are preserved):
+  frame "nifti":   components along the MRE NIfTI voxel axes i, j, k
+  frame "motion":  components in the basis of the encoded motions X, Y, Z, so
+                   V . [Xmotion, Ymotion, Zmotion] is a true dot product:
+                   v_XYZ = M^T v_ijk, with M = MotionToVoxelMatrix from the
+                   elphy wavefield sidecar (elphy.motion_axes default if absent)
+  frame "mbmre":   components along the mbmre_for_inversion.mat array dims
+                   1, 2, 3 (a spatial frame; the encoded X, Y, Z motions are
+                   NOT along dims 1, 2, 3 -- use frame "motion" with them)
 
 Inputs expected under <bids_root>/derivatives: elphy (final mask), bids-study
 (MRE->T1w xfm), qsiprep (ACPC->anat xfm) and dti (tensor in space-ACPC).
@@ -38,13 +42,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+from bids_study.transforms import load_transform
 from scipy.ndimage import map_coordinates
 
-from bids_study.transforms import load_transform
+from elphy.motion_axes import DEFAULT_MOTION_TO_VOXEL_SOURCE, motion_to_voxel_matrix
 
 
 def unit_axes(affine):
@@ -64,12 +70,26 @@ def tensor_full(t6):
 def dti_to_mre(bids, sub, ses, run, dwi_stem=None):
     bids = Path(bids)
     stem = f"sub-{sub}_ses-{ses}_run-{run}"
-    mre_ref = nib.load(
-        bids / f"derivatives/elphy/sub-{sub}/ses-{ses}/mre/{stem}_space-MRE_desc-final_mask.nii.gz"
+    mre_dir = bids / f"derivatives/elphy/sub-{sub}/ses-{ses}/mre"
+    mre_ref = nib.load(mre_dir / f"{stem}_space-MRE_desc-final_mask.nii.gz")
+    xfm_dir = bids / f"derivatives/bids-study/sub-{sub}/ses-{ses}/xfm"
+    mre2t1w = load_transform(xfm_dir / f"{stem}_from-MRE_to-T1w_mode-image_xfm.txt")
+    wave_side = json.loads(
+        (mre_dir / f"{stem}_part-real_space-MRE_desc-wavefield_MRE.json").read_text()
     )
-    mre2t1w = load_transform(
-        bids / f"derivatives/bids-study/sub-{sub}/ses-{ses}/xfm/{stem}_from-MRE_to-T1w_mode-image_xfm.txt"
-    )
+    if "MotionToVoxelMatrix" in wave_side:
+        labels = wave_side["EncodingDirectionLabels"]
+        m_lab = np.asarray(wave_side["MotionToVoxelMatrix"], float)
+        motion2vox = m_lab[:, [labels.index(c) for c in "XYZ"]]  # columns X, Y, Z
+        m_source = f"MotionToVoxelMatrix in {stem}_part-real_space-MRE_desc-wavefield_MRE.json"
+    else:
+        warnings.warn(
+            f"{stem}: wavefield sidecar has no MotionToVoxelMatrix (processed before "
+            "elphy recorded it); using the elphy.motion_axes default.",
+            stacklevel=2,
+        )
+        motion2vox = motion_to_voxel_matrix("XYZ")
+        m_source = DEFAULT_MOTION_TO_VOXEL_SOURCE
     acpc2anat = load_transform(
         bids / f"derivatives/qsiprep/sub-{sub}/anat/sub-{sub}_from-ACPC_to-anat_mode-image_xfm.mat"
     )
@@ -123,12 +143,17 @@ def dti_to_mre(bids, sub, ses, run, dwi_stem=None):
     for n in range(3):
         v = evecs[..., :, n]
         out[f"v{n + 1}_frame-nifti"] = v
+        out[f"v{n + 1}_frame-motion"] = v @ motion2vox  # rows: v_XYZ = M^T v_ijk
         out[f"v{n + 1}_frame-mbmre"] = v @ to_mbmre.T
-    return out, mre_ref, {"tensor": tens[0], "pull": pull, "R": R, "stem": stem}
+    info = {"tensor": tens[0], "pull": pull, "R": R, "stem": stem}
+    info.update(motion_to_voxel=motion2vox, motion_to_voxel_source=m_source)
+    return out, mre_ref, info
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("bids")
     ap.add_argument("sub")
     ap.add_argument("ses")
@@ -146,17 +171,32 @@ def main():
         f = out / f"{info['stem']}_space-MRE_model-tensor_{ent}_dwimap.nii.gz"
         nib.save(nib.Nifti1Image(np.asarray(arr, np.float32), ref.affine), f)
         meta = {
-            "Description": f"DTI {param} on the MRE grid of {info['stem']} (tensor resampled trilinearly, rotated, re-decomposed)",
+            "Description": f"DTI {param} on the MRE grid of {info['stem']} "
+            "(tensor resampled trilinearly, rotated, re-decomposed)",
             "Sources": [src],
-            "SpatialReference": f"derivatives/elphy/sub-{sub}/ses-{ses}/mre/{info['stem']}_space-MRE_desc-final_mask.nii.gz",
+            "SpatialReference": f"derivatives/elphy/sub-{sub}/ses-{ses}/mre/"
+            f"{info['stem']}_space-MRE_desc-final_mask.nii.gz",
         }
         if param == "md" or param == "evals":
             meta["Units"] = "mm^2/s"
         if frame == "nifti":
-            meta["VectorFrame"] = "components along the MRE NIfTI voxel axes i, j, k; sign arbitrary"
+            meta["VectorFrame"] = (
+                "components along the MRE NIfTI voxel axes i, j, k; sign arbitrary"
+            )
+        if frame == "motion":
+            meta["VectorFrame"] = (
+                "components in the basis of the encoded motions X, Y, Z (wavefield "
+                "EncodingDirectionLabels): v_XYZ = MotionToVoxelMatrix^T v_ijk; "
+                "sign arbitrary"
+            )
+            meta["MotionToVoxelMatrix"] = np.asarray(info["motion_to_voxel"]).tolist()
+            meta["MotionToVoxelSource"] = info["motion_to_voxel_source"]
         if frame == "mbmre":
-            meta["VectorFrame"] = ("components along mbmre_for_inversion.mat array dims 1, 2, 3 "
-                                   "(Xmotion, Ymotion, Zmotion arrays); spatial axes left in NIfTI order; sign arbitrary")
+            meta["VectorFrame"] = (
+                "components along mbmre_for_inversion.mat array dims 1, 2, 3 (spatial "
+                "axes; spatial grid left in NIfTI order). Not the Xmotion/Ymotion/Zmotion "
+                "basis: use frame-motion with those. Sign arbitrary"
+            )
         f.with_name(f.name.replace(".nii.gz", ".json")).write_text(json.dumps(meta, indent=2))
         print("wrote", f.name)
 

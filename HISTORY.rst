@@ -5,6 +5,18 @@ History
 Unreleased
 ----------
 
+* New ``elphy.motion_axes``: the encoded X, Y, Z motions are one vector,
+  mapped to the NIfTI voxel axes by ``u_ijk = MotionToVoxelMatrix @ u``.
+  The labels do not name image axes: a divergence test on 12 scans
+  (``check_motion_axes``) gives i = -Y, j = +Z, k = -X for
+  ``recon_lr`` data, not X, Y, Z along ``mbmre_for_inversion.mat`` dims
+  1, 2, 3. ``process_bids_mre`` writes ``MotionToVoxelMatrix`` (columns in
+  each file's label order) to every direction-indexed sidecar, takes
+  ``motion_to_voxel`` or the raw sidecar's ``MotionToVoxelAxes``, and
+  records ``MotionAxisCheck`` on the wavefield, warning when another map
+  fits better (``check_axes``).
+* ``scripts/dti_to_mre.py`` brings a DTI tensor fit into MRE space (FA, MD,
+  V1-V3), with vectors also in the encoded-motion basis (``frame-motion``).
 * Add wavefield core (polarity combination, phase unwrapping, Muthupillai
   phase-to-displacement) and MRE data I/O, including a loader for the
   Feng et al. 2025 public dataset.

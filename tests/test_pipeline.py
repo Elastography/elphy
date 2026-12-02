@@ -17,6 +17,10 @@ SHAPE = (24, 22, 10)
 N_OFF = 4
 LABELS = ["Z", "Y", "X"]
 AMPLITUDES = {"Z": 0.5, "Y": 0.7, "X": 0.9}
+
+# The phantom's plane wave is not divergence-free, so the motion-axis check
+# prefers another map; that warning is tested on its own below.
+pytestmark = pytest.mark.filterwarnings("ignore:.*MotionToVoxelMatrix gives:UserWarning")
 VOX = (2.5, 2.5, 3.0)
 SCALE = 1.764
 STEM = "sub-TEST_ses-A_run-1"
@@ -243,6 +247,34 @@ def test_process_bids_mre_outputs(tmp_path):
     assert (
         meta["Sources"][-1] == f"bids::sub-TEST/ses-A/mre/{STEM}_space-MRE_desc-final_mask.nii.gz"
     )
+
+
+def test_process_bids_mre_motion_to_voxel(tmp_path):
+    from elphy.motion_axes import DEFAULT_MOTION_TO_VOXEL, motion_to_voxel_matrix
+
+    _write_bids_run(tmp_path)
+    with pytest.warns(UserWarning, match="MotionToVoxelMatrix gives"):
+        process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu")
+    wave = json.loads(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.json").read_text())
+    disp = json.loads(_out(tmp_path, "space-MRE_desc-displacement_MRE.json").read_text())
+    M = np.array(wave["MotionToVoxelMatrix"])
+    np.testing.assert_array_equal(M, motion_to_voxel_matrix("XYZ"))
+    # Columns follow each file's own label order (Z, Y, X for the displacement).
+    np.testing.assert_array_equal(np.array(disp["MotionToVoxelMatrix"]), M[:, ::-1])
+    np.testing.assert_array_equal(M[:, 1], DEFAULT_MOTION_TO_VOXEL["Y"])
+    check = wave["MotionAxisCheck"]
+    assert check["MatrixIsBest"] is False
+    assert check["BestDivergenceCurlRatio"] < check["DivergenceCurlRatio"]
+
+
+def test_process_bids_mre_motion_to_voxel_from_sidecar(tmp_path):
+    axes = {"X": [1, 0, 0], "Y": [0, 1, 0], "Z": [0, 0, 1]}
+    _write_bids_run(tmp_path, extra={"MotionToVoxelAxes": axes})
+    process_bids_mre(tmp_path, "TEST", "A", mask_method="otsu", check_axes=False)
+    wave = json.loads(_out(tmp_path, "part-real_space-MRE_desc-wavefield_MRE.json").read_text())
+    np.testing.assert_array_equal(wave["MotionToVoxelMatrix"], np.eye(3))
+    assert wave["MotionToVoxelSource"] == "MotionToVoxelAxes in the MRE sidecar"
+    assert "MotionAxisCheck" not in wave
 
 
 def test_process_bids_mre_phase_scale(tmp_path):

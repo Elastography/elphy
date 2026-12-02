@@ -8,6 +8,12 @@ Wavefield
 .. automodule:: elphy.wavefield
    :members:
 
+Motion axes
+-----------
+
+.. automodule:: elphy.motion_axes
+   :members:
+
 Operators
 ---------
 

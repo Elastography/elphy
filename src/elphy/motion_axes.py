@@ -44,9 +44,12 @@ __all__ = [
 #: (``mre_lr_multiband_spiral``). Determined with :func:`check_motion_axes`
 #: on 12 scans from three studies (MIME, CUPS, MTSJMRSI; 2026-12-02): this map
 #: gave |div|/|curl| 0.09-0.40 against >= 0.32 for every other map, and the
-#: left-right actuated scan moved almost only in Y. Equivalently, raw
+#: left-right actuated scan moved almost only in X. Equivalently, raw
 #: encoding direction n lies along ``mbmre_for_inversion.mat`` array dim n.
-DEFAULT_MOTION_TO_VOXEL = {"X": (0, 0, -1), "Y": (-1, 0, 0), "Z": (0, 1, 0)}
+#: With the encoding directions labelled Y, X, Z (acquisition directions 1, 2,
+#: 3, as in the legacy ``proc_mbmre_1.m``; corrected 2026-12-02 from Z, Y, X)
+#: each label lies along its own NIfTI axis: X on i, Y on j, Z on k.
+DEFAULT_MOTION_TO_VOXEL = {"X": (-1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, -1)}
 
 DEFAULT_MOTION_TO_VOXEL_SOURCE = (
     "elphy.motion_axes.DEFAULT_MOTION_TO_VOXEL (divergence test on "

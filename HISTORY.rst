@@ -7,14 +7,20 @@ Unreleased
 
 * New ``elphy.motion_axes``: the encoded X, Y, Z motions are one vector,
   mapped to the NIfTI voxel axes by ``u_ijk = MotionToVoxelMatrix @ u``.
-  The labels do not name image axes: a divergence test on 12 scans
-  (``check_motion_axes``) gives i = -Y, j = +Z, k = -X for
-  ``recon_lr`` data, not X, Y, Z along ``mbmre_for_inversion.mat`` dims
-  1, 2, 3. ``process_bids_mre`` writes ``MotionToVoxelMatrix`` (columns in
+  A divergence test on 12 ``recon_lr`` scans (``check_motion_axes``)
+  found that encoding direction n lies along ``mbmre_for_inversion.mat``
+  dim n, so the ``proc_mbmre_2.m`` labels Z, Y, X were wrong. ``process_bids_mre`` writes ``MotionToVoxelMatrix`` (columns in
   each file's label order) to every direction-indexed sidecar, takes
   ``motion_to_voxel`` or the raw sidecar's ``MotionToVoxelAxes``, and
   records ``MotionAxisCheck`` on the wavefield, warning when another map
   fits better (``check_axes``).
+* Encoding directions 1, 2, 3 are labelled Y, X, Z (as in the legacy
+  ``proc_mbmre_1.m``), not Z, Y, X. ``DEFAULT_MOTION_TO_VOXEL`` is now
+  X = -i, Y = +j, Z = -k: the same physical map with the corrected labels,
+  so each label lies along its own NIfTI axis. ``BIDSMRERun.direction_labels``
+  defaults to Y, X, Z. Raw sidecars written with Z, Y, X labels must be
+  regenerated (or given ``MotionToVoxelAxes``) before rerunning
+  ``process_bids_mre``; ``MotionAxisCheck`` warns if they are not.
 * ``process_bids_mre`` computes the OSS-SNR with the encoded motion rotated
   into the voxel frame by ``MotionToVoxelMatrix``, so each strain pairs a
   displacement component with the derivative along the same axis. It

@@ -88,10 +88,9 @@ addopts = "-ra"
 [tool.coverage.run]
 source = ["elphy"]
 branch = true
-# Legacy drafts, also excluded from ruff; geometry_class_def.py does not parse.
+# Legacy drafts, also excluded from ruff.
 omit = [
     "*/elphy/elphy_file.py",
-    "*/elphy/geometry_class_def.py",
     "*/elphy/measure_class_def.py",
 ]
 
@@ -107,7 +106,6 @@ target-version = "py310"
 # from linting until they are rewritten or removed.
 extend-exclude = [
     "src/elphy/elphy_file.py",
-    "src/elphy/geometry_class_def.py",
     "src/elphy/measure_class_def.py",
     "docs/conf.py",
 ]

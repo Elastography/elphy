@@ -5,6 +5,13 @@ History
 Unreleased
 ----------
 
+* New ``elphy overview`` (``elphy.overview.write_overview``): a
+  self-contained HTML page for checking one processed BIDS MRE run, with
+  the acquisition and processing parameters, mask volume, OSS-SNR,
+  wavefield amplitudes and the motion-axis check, and figures of the
+  masks, wrapped and unwrapped phase, wavefield and OSS-SNR map. Written to
+  ``derivatives/<pipeline>/sub-*/ses-*/figures/`` by default. Needs
+  matplotlib (new ``report`` extra).
 * New ``elphy.motion_axes``: the encoded X, Y, Z motions are one vector,
   mapped to the NIfTI voxel axes by ``u_ijk = MotionToVoxelMatrix @ u``.
   A divergence test on 12 ``recon_lr`` scans (``check_motion_axes``)

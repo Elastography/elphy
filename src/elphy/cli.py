@@ -385,6 +385,59 @@ def mre_process(
         click.echo(p)
 
 
+@main.command("overview")
+@click.argument("bids_root", type=click.Path(exists=True, file_okay=False))
+@click.option("--sub", required=True, help="Subject label, e.g. VIVO123 (or sub-VIVO123).")
+@click.option("--ses", required=True, help="Session label, e.g. A (or ses-A).")
+@click.option("--run", default=1, show_default=True, type=int, help="Run index.")
+@click.option(
+    "--pipeline-name",
+    default="elphy",
+    show_default=True,
+    help="Derivative dataset to read, under BIDS_ROOT/derivatives/.",
+)
+@click.option(
+    "-o",
+    "--out",
+    "out_path",
+    type=click.Path(dir_okay=False),
+    default=None,
+    help="HTML file to write. Default: derivatives/<pipeline-name>/sub-<sub>/ses-<ses>/"
+    "figures/<stem>_overview.html.",
+)
+@click.option(
+    "--slices",
+    default=12,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Axial slices in the mosaics.",
+)
+def overview(bids_root, sub, ses, run, pipeline_name, out_path, slices):
+    """Write a one-page HTML overview of a processed BIDS MRE run.
+
+    Shows the acquisition and processing parameters, mask volume, OSS-SNR,
+    wavefield amplitudes and the motion-axis check, with figures of the
+    masks, wrapped and unwrapped phase, wavefield and OSS-SNR map (see
+    :func:`elphy.overview.write_overview`). The HTML is self-contained.
+    Needs matplotlib: pip install elphy[report].
+    """
+    from .overview import write_overview
+
+    try:
+        path = write_overview(
+            bids_root,
+            sub,
+            ses,
+            run,
+            pipeline_name=pipeline_name,
+            out_path=out_path,
+            n_slices=slices,
+        )
+    except (ImportError, FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(path)
+
+
 _label_options = [
     click.option(
         "--participant-label",

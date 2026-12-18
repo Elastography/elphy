@@ -48,8 +48,13 @@ dynamic = ["version"]
 mask = [
     "dipy>=1.9",
 ]
+# HTML run overview (elphy overview).
+report = [
+    "matplotlib>=3.5",
+]
 dev = [
     "dipy>=1.9",
+    "matplotlib>=3.5",
     "pytest>=7.0",
     "coverage>=6.0",
     "ruff>=0.6",
